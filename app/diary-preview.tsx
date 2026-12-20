@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { demoAccounts, demoEntries, demoGroups } from "./diary-preview-data";
+import { Avatar } from "./diary-ui";
 
 type Account = (typeof demoAccounts)[number];
 type Entry = (typeof demoEntries)[number];
@@ -49,7 +50,7 @@ export default function DiaryPreview() {
           <div className="account-list">
             {demoAccounts.map((account) => (
               <button className="account-row" key={account.id} onClick={() => navigate({ kind: "groups", account })}>
-                <span className={`avatar avatar-${account.id}`} aria-hidden="true">{account.name[0]}</span>
+                <Avatar name={account.name} />
                 <span className="row-copy"><strong>{account.name}</strong><small>{account.hint}</small></span>
                 <span className="chevron" aria-hidden="true">›</span>
               </button>
@@ -70,7 +71,7 @@ export default function DiaryPreview() {
       <header className="app-header">
         <div className="brand">Tsuzuria</div>
         <button className="switch-account" onClick={() => navigate({ kind: "login" })}>
-          <span className={`avatar avatar-${account.id}`} aria-hidden="true">{account.name[0]}</span>
+          <Avatar name={account.name} />
           <span>{account.name}<small>アカウント切替</small></span>
         </button>
       </header>
@@ -99,14 +100,17 @@ export default function DiaryPreview() {
               <h1 ref={heading} tabIndex={-1}>{group.name}</h1>
               <p className="muted">今は{group.currentWriter}さんの番</p>
             </div>
-            <h2 className="list-heading">日記一覧 <span>{entries.length}件</span></h2>
+            <h2 className="section-heading">日記一覧 <span className="count-pill">{entries.length}件</span></h2>
             <ul className="entry-list">
               {entries.map((entry) => (
                 <li key={entry.id}>
-                  <button className="entry-row" onClick={() => navigate({ kind: "entry", account, entry })}>
-                    <span className="entry-meta"><EntryDate date={entry.sharedOn} /> · {entry.author}</span>
-                    <strong>{entry.title}</strong>
-                    <span className="entry-excerpt">{entry.paragraphs[0]}</span>
+                  <button className="entry-card" onClick={() => navigate({ kind: "entry", account, entry })}>
+                    <Avatar name={entry.author} />
+                    <span className="entry-copy">
+                      <span className="entry-head"><strong>{entry.author}</strong><EntryDate date={entry.sharedOn} /></span>
+                      <span className="entry-title">{entry.title}</span>
+                      <span className="entry-excerpt">{entry.paragraphs[0]}</span>
+                    </span>
                     <span className="chevron" aria-hidden="true">›</span>
                   </button>
                 </li>
