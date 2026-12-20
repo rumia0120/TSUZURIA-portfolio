@@ -8,6 +8,7 @@ import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { supabase } from "./diary-client";
 import { clearInviteLink, GroupMembershipForm, InviteLink, isInviteToken, LeaveGroup, readInviteToken, subscribeToInviteLink } from "./diary-groups";
 import { DiaryReactions } from "./diary-reactions";
+import { Avatar, PencilIcon, PeopleIcon } from "./diary-ui";
 import { TurnEmailPreference } from "./turn-email-preference";
 
 type Selection = { groupId?: string; entryId?: string; writing?: boolean };
@@ -34,6 +35,20 @@ function turnLabel(turn: Turn): string {
   if (turn.writer_name) return `${turn.writer_name}さんの番です`;
   return "メンバーの参加を待っています";
 }
+
+// The three states the list screens draw: my turn, someone else's turn, or waiting for members.
+type TurnState = "mine" | "other" | "waiting";
+
+function turnState(turn: Turn): TurnState {
+  if (turn.is_my_turn) return "mine";
+  return turn.writer_name ? "other" : "waiting";
+}
+
+const turnNote: Record<TurnState, string> = {
+  mine: "書けるときに日記を書いて、次の人へ渡せます。",
+  other: "日記が共有されると、下の一覧に届きます。",
+  waiting: "3人そろうと日記を回せます。",
+};
 
 async function loadView(client: SupabaseClient, { groupId, entryId, writing }: Selection): Promise<View> {
   if (!groupId) {
@@ -354,79 +369,134 @@ function DiaryContent({
   if (view.kind === "groups" && creatingGroup) {
     return <GroupMembershipForm client={client} user={user} onCancel={() => setCreatingGroup(false)} />;
   }
-  if (view.kind === "groups") return (
-    <>
-      <div className="group-header">
-        <h1>マイグループ</h1>
-        <button className="write-link" type="button" onClick={() => setCreatingGroup(true)}>グループを作る</button>
-      </div>
-      {view.groups.length === 0 && <p className="muted">参加中のグループはありません。</p>}
-      <div className="group-list">
-        {view.groups.map((group) => (
-          <Link className="group-card" key={group.id} href={`/?group=${group.id}`}>
+  if (view.kind === "groups") {
+    const myTurnGroups = view.groups.filter((group) => group.is_my_turn);
+    return (
+      <>
+        <div className="group-header">
+          <h1>マイグループ</h1>
+          {view.groups.length > 0 && (
+            <button className="write-link draft-save" type="button" onClick={() => setCreatingGroup(true)}>グループを作る</button>
+          )}
+        </div>
+        {myTurnGroups.length > 0 && (
+          <section className="turn-card is-mine" aria-labelledby="my-turn-title">
+            <span className="turn-icon" aria-hidden="true"><PencilIcon /></span>
+            <div className="turn-copy">
+              <h2 className="turn-title" id="my-turn-title">あなたの番です</h2>
+              <p className="turn-text">{turnNote.mine}</p>
+              <ul className="turn-groups">
+                {myTurnGroups.map((group) => (
+                  <li key={group.id}>
+                    <span className="turn-group-name">{group.name}</span>
+                    {/* Open the notebook first so the previous entry can be read before writing. */}
+                    <Link className="write-link" href={`/?group=${group.id}`} aria-label={`「${group.name}」を開く`}>開く</Link>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </section>
+        )}
+        <h2 className="section-heading">参加中のグループ</h2>
+        {view.groups.length === 0 ? (
+          <div className="empty-card">
             <span className="notebook-icon" aria-hidden="true" />
-            <span className="row-copy">
-              <strong>{group.name}</strong>
-              <small className={group.is_my_turn ? "my-turn-label" : undefined}>{turnLabel(group)}</small>
-            </span>
-            <span className="chevron" aria-hidden="true">›</span>
-          </Link>
-        ))}
-      </div>
-      <TurnEmailPreference client={client} hasVerifiedEmail={Boolean(user.email && user.email_confirmed_at)} />
-    </>
-  );
+            <p className="empty-title">参加中のグループはありません</p>
+            <p className="muted">グループを作って友だちを招待するか、届いた招待リンクから参加できます。</p>
+            <button className="write-link" type="button" onClick={() => setCreatingGroup(true)}>グループを作る</button>
+          </div>
+        ) : (
+          <div className="group-list">
+            {view.groups.map((group) => (
+              <Link className="group-card" key={group.id} href={`/?group=${group.id}`}>
+                <span className="notebook-icon" aria-hidden="true" />
+                <span className="row-copy">
+                  <strong>{group.name}</strong>
+                  <span className={`status-pill is-${turnState(group)}`}>{turnLabel(group)}</span>
+                </span>
+                <span className="chevron" aria-hidden="true">›</span>
+              </Link>
+            ))}
+          </div>
+        )}
+        <TurnEmailPreference client={client} hasVerifiedEmail={Boolean(user.email && user.email_confirmed_at)} />
+      </>
+    );
+  }
 
   const groupLink = `/?group=${view.group.id}`;
   if (view.kind === "write") {
     return <DiaryDraft client={client} group={view.group} draft={view.draft} onShared={onShared} />;
   }
-  if (view.kind === "entries") return (
-    <>
-      <Link className="back-link" href="/">← マイグループ</Link>
-      <h1>{view.group.name}</h1>
-      <section className="turn-summary" aria-label="日記の順番">
-        <p className={view.turn.is_my_turn ? "my-turn-label" : undefined}>{turnLabel(view.turn)}</p>
-        {view.turn.is_my_turn && <Link className="write-link" href={`${groupLink}&write=1`}>日記を書く</Link>}
-      </section>
-      {sharedEntryId && view.entries.some((entry) => entry.id === sharedEntryId) && (
-        <p className="share-status" role="status">日記を共有しました。</p>
-      )}
-      {!view.turn.is_my_turn && !view.turn.writer_name && (
-        <div className="group-waiting">
-          <p className="muted">3人そろうと日記を回せます。</p>
-          <button className="back-link" type="button" onClick={() => setAttempt((n) => n + 1)}>
-            参加状況を更新
-          </button>
-        </div>
-      )}
-      {view.group.created_by === user.id && <InviteLink client={client} groupId={view.group.id} />}
-      <h2 className="list-heading">日記一覧 <span>{view.entries.length}件</span></h2>
-      {view.entries.length === 0 && <p className="muted">共有された日記はまだありません。</p>}
-      <ul className="entry-list">
-        {view.entries.map((entry) => (
-          <li key={entry.id}>
-            <Link className="entry-row" href={`${groupLink}&entry=${entry.id}`}>
-              <span className="entry-meta"><time dateTime={entry.shared_at}>{date.format(new Date(entry.shared_at))}</time> · {entry.author_name}</span>
-              <span className="entry-excerpt">{entry.body}</span>
-              <span className="chevron" aria-hidden="true">›</span>
-            </Link>
-          </li>
-        ))}
-      </ul>
-      <LeaveGroup
-        client={client}
-        groupId={view.group.id}
-        groupName={view.group.name}
-        membershipId={view.membershipId}
-        onLeft={() => {
-          setLeftGroup(true);
-          setView(null);
-          router.replace("/");
-        }}
-      />
-    </>
-  );
+  if (view.kind === "entries") {
+    const state = turnState(view.turn);
+    const waiting = state === "waiting";
+    const canInvite = view.group.created_by === user.id;
+    return (
+      <>
+        <Link className="back-link" href="/">← マイグループ</Link>
+        <h1>{view.group.name}</h1>
+        {sharedEntryId && view.entries.some((entry) => entry.id === sharedEntryId) && (
+          <p className="share-status" role="status">日記を共有しました。</p>
+        )}
+        <section className={`turn-card is-${state}`} aria-label="日記の順番">
+          <span className="turn-icon" aria-hidden="true">{waiting ? <PeopleIcon /> : <PencilIcon />}</span>
+          <div className="turn-copy">
+            <p className="turn-title">{turnLabel(view.turn)}</p>
+            <p className="turn-text">{turnNote[state]}</p>
+          </div>
+          {state === "mine" && <Link className="write-link" href={`${groupLink}&write=1`}>日記を書く</Link>}
+          {waiting && (
+            <button className="write-link draft-save" type="button" onClick={() => setAttempt((n) => n + 1)}>
+              参加状況を更新
+            </button>
+          )}
+        </section>
+        {waiting && canInvite && <InviteLink client={client} groupId={view.group.id} />}
+        <h2 className="section-heading">日記一覧 <span className="count-pill">{view.entries.length}件</span></h2>
+        {view.entries.length === 0 ? (
+          <div className="empty-card">
+            <span className="notebook-icon" aria-hidden="true" />
+            <p className="empty-title">共有された日記はまだありません</p>
+            <p className="muted">日記が共有されると、ここに新しい順で並びます。</p>
+          </div>
+        ) : (
+          <ul className="entry-list">
+            {view.entries.map((entry) => (
+              <li key={entry.id}>
+                <Link className="entry-card" href={`${groupLink}&entry=${entry.id}`}>
+                  <Avatar name={entry.author_name} />
+                  <span className="entry-copy">
+                    <span className="entry-head">
+                      <strong>{entry.author_name}</strong>
+                      <time dateTime={entry.shared_at}>{date.format(new Date(entry.shared_at))}</time>
+                    </span>
+                    <span className="entry-excerpt">{entry.body}</span>
+                  </span>
+                  <span className="chevron" aria-hidden="true">›</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+        <section className="group-settings" aria-labelledby="group-settings-title">
+          <h2 className="section-heading" id="group-settings-title">グループの管理</h2>
+          {!waiting && canInvite && <InviteLink client={client} groupId={view.group.id} headingLevel={3} />}
+          <LeaveGroup
+            client={client}
+            groupId={view.group.id}
+            groupName={view.group.name}
+            membershipId={view.membershipId}
+            onLeft={() => {
+              setLeftGroup(true);
+              setView(null);
+              router.replace("/");
+            }}
+          />
+        </section>
+      </>
+    );
+  }
 
   return (
     <>

@@ -180,7 +180,10 @@ export function GroupMembershipForm({ client, user, inviteToken, onCancel }: Mem
   );
 }
 
-export function InviteLink({ client, groupId }: { client: SupabaseClient; groupId: string }) {
+type InviteLinkProps = { client: SupabaseClient; groupId: string; headingLevel?: 2 | 3 };
+
+export function InviteLink({ client, groupId, headingLevel = 2 }: InviteLinkProps) {
+  const Heading = headingLevel === 3 ? "h3" : "h2";
   const [link, setLink] = useState("");
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
@@ -224,7 +227,7 @@ export function InviteLink({ client, groupId }: { client: SupabaseClient; groupI
 
   return (
     <section className="invite-panel" aria-labelledby="invite-title">
-      <h2 id="invite-title">友だちを招待</h2>
+      <Heading id="invite-title">友だちを招待</Heading>
       <p className="muted">発行から7日間、1人だけが使えます。参加してほしい友だち本人に送ってください。</p>
       {link && (
         <label className="invite-link">招待リンク
@@ -279,7 +282,7 @@ export function LeaveGroup({ client, groupId, groupName, membershipId, onLeft }:
 
   return (
     <div className="leave-group">
-      <button className="back-link" type="button" onClick={() => {
+      <button className="back-link danger-link" type="button" onClick={() => {
         setError("");
         dialog.current?.showModal();
       }}>グループから退出</button>
