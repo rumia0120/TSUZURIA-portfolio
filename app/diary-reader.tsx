@@ -2,23 +2,26 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import type { FormEvent } from "react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
+import { ConfirmDialog } from "./confirm-dialog";
 import { mailLink, supabase } from "./diary-client";
+import type { Draft } from "./diary-draft";
+import { DiaryDraft } from "./diary-draft";
 import { clearInviteLink, GroupMembershipForm, InviteLink, LeaveGroup, readInviteToken, subscribeToInviteLink } from "./diary-groups";
 import type { Member } from "./diary-members";
 import { MemberList, MemberManagement, readMembers } from "./diary-members";
 import { DiaryReactions } from "./diary-reactions";
 import { Avatar, PencilIcon, PeopleIcon } from "./diary-ui";
+import { clearDraftCopies, clearDraftCopy, hasDraftCopies } from "./draft-copy";
 import { Login, NewPassword } from "./login";
 import { TurnEmailPreference } from "./turn-email-preference";
+import { GuardedLink, UnsavedTextProvider, useUnsavedText } from "./unsaved-text";
 
 type Selection = { groupId?: string; entryId?: string; writing?: boolean };
 type Turn = { writer_name: string | null; is_my_turn: boolean };
 type Group = { id: string; name: string };
 type Entry = { id: string; body: string; shared_at: string; author_name: string };
-type Draft = Pick<Entry, "id" | "body">;
 type View =
   | { kind: "groups"; groups: (Group & Turn)[] }
   | { kind: "entries"; group: Group; entries: Entry[]; members: Member[]; me: Member }
@@ -91,158 +94,6 @@ async function loadView(client: SupabaseClient, { groupId, entryId, writing }: S
   if (entries.error) throw entries.error;
   const me = members.find((member) => member.is_me);
   return me ? { kind: "entries", group: group.data, entries: entries.data, members, me } : { kind: "missing" };
-}
-
-type DiaryDraftProps = {
-  client: SupabaseClient;
-  group: Group;
-  draft: Draft | null;
-  onShared: (entryId: string) => void;
-};
-
-function DiaryDraft({ client, group, draft, onShared }: DiaryDraftProps) {
-  const router = useRouter();
-  const groupLink = `/?group=${group.id}`;
-  const [body, setBody] = useState(draft?.body ?? "");
-  const [savedDraft, setSavedDraft] = useState(draft);
-  const [status, setStatus] = useState<"idle" | "saving" | "publishing">("idle");
-  const [errorMessage, setErrorMessage] = useState("");
-  const requestPending = useRef(false);
-  const editorActive = useRef(false);
-  const busy = status === "saving" || status === "publishing";
-  const hasUnsavedChanges = body !== (savedDraft?.body ?? "");
-  const canPublish = Boolean(savedDraft && savedDraft.body === body && body.trim());
-  const saveFailure = "下書きを保存できませんでした。もう一度お試しください。";
-
-  useEffect(() => {
-    editorActive.current = true;
-    return () => { editorActive.current = false; };
-  }, []);
-
-  async function saveDraft(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (requestPending.current || !body.trim() || !hasUnsavedChanges) return;
-
-    requestPending.current = true;
-    setStatus("saving");
-    setErrorMessage("");
-    try {
-      const { data, error } = await client.rpc("save_diary_draft", {
-        target_group: group.id,
-        draft_body: body,
-      });
-      if (error || typeof data !== "string") {
-        setErrorMessage(error?.code === "42501"
-          ? "下書きを保存できませんでした。日記一覧で今の番を確認してください。"
-          : saveFailure);
-        setStatus("idle");
-      } else {
-        setSavedDraft({ id: data, body });
-        setStatus("idle");
-      }
-    } catch {
-      setErrorMessage(saveFailure);
-      setStatus("idle");
-    } finally {
-      requestPending.current = false;
-    }
-  }
-
-  async function publishDraft() {
-    if (requestPending.current || !canPublish || !savedDraft) return;
-
-    requestPending.current = true;
-    setStatus("publishing");
-    setErrorMessage("");
-    const failure = "日記を渡せませんでした。日記一覧で今の番と共有状況を確認してください。";
-    try {
-      const { data, error } = await client.rpc("publish_diary_draft", {
-        target_group: group.id,
-        target_draft: savedDraft.id,
-        expected_body: savedDraft.body,
-      });
-      if (!error && typeof data === "string") {
-        if (editorActive.current) {
-          onShared(data);
-          router.replace(groupLink);
-        }
-        return;
-      }
-      switch (error?.code) {
-        case "40001":
-          setSavedDraft(null);
-          setErrorMessage("保存済みの本文が変わりました。今の本文を保存し直してから渡してください。");
-          break;
-        case "P0002":
-          setErrorMessage("この下書きを渡せませんでした。日記一覧で共有状況を確認してください。");
-          break;
-        case "42501":
-          setErrorMessage("日記を渡せませんでした。日記一覧で今の番を確認してください。");
-          break;
-        case "22023":
-          setErrorMessage("次に日記を書くメンバーがいないため、渡せませんでした。");
-          break;
-        default:
-          setErrorMessage(failure);
-      }
-    } catch {
-      setErrorMessage(failure);
-    }
-    requestPending.current = false;
-    setStatus("idle");
-  }
-
-  const draftState = status === "saving"
-    ? "下書きを保存中…"
-    : hasUnsavedChanges
-      ? "未保存の変更があります。"
-      : savedDraft ? "下書き保存済み" : "";
-
-  return (
-    <>
-      <Link className="back-link" href={groupLink}>← 日記一覧</Link>
-      <article className="paper">
-        <p className="paper-label">{group.name}</p>
-        <h1>日記を書く</h1>
-        <form onSubmit={saveDraft}>
-          <label className="write-label" htmlFor="diary-body">本文</label>
-          <textarea
-            id="diary-body"
-            className="paper-body write-body"
-            rows={6}
-            aria-describedby="write-note"
-            value={body}
-            readOnly={busy}
-            onChange={(event) => {
-              setBody(event.target.value);
-              setErrorMessage("");
-              setStatus("idle");
-            }}
-          />
-          <p id="write-note" className="muted">下書きは自分だけが読めます。</p>
-          <p className="draft-state" role="status">{draftState}</p>
-          <div className="draft-actions">
-            <button className="write-link draft-save" type="submit" disabled={busy || !body.trim() || !hasUnsavedChanges}>
-              下書きを保存
-            </button>
-            <button
-              className="write-link"
-              type="button"
-              aria-describedby="publish-note"
-              disabled={busy || !canPublish}
-              onClick={publishDraft}
-            >
-              {status === "publishing" ? "共有しています…" : "グループに共有して渡す"}
-            </button>
-          </div>
-          <p id="publish-note" className="muted publish-note">
-            {canPublish ? `本文を「${group.name}」のメンバーに共有し、次の人に番を渡します。` : "本文を保存すると、グループに共有して渡せます。"}
-          </p>
-          {errorMessage && <p className="draft-error" role="alert">{errorMessage}</p>}
-        </form>
-      </article>
-    </>
-  );
 }
 
 type DiaryContentProps = Selection & { client: SupabaseClient; user: User };
@@ -353,7 +204,7 @@ function DiaryContent({
 
   const groupLink = `/?group=${view.group.id}`;
   if (view.kind === "write") {
-    return <DiaryDraft client={client} group={view.group} draft={view.draft} onShared={() => onNotice("日記を共有しました。")} />;
+    return <DiaryDraft client={client} userId={user.id} group={view.group} draft={view.draft} onShared={() => onNotice("日記を共有しました。")} />;
   }
   if (view.kind === "entries") {
     const { group, members, me } = view;
@@ -435,6 +286,7 @@ function DiaryContent({
             me={me}
             memberCount={members.length}
             onLeft={() => {
+              clearDraftCopy(user.id, group.id);
               setLeftGroup(true);
               setView(null);
               router.replace("/");
@@ -459,14 +311,54 @@ function DiaryContent({
   );
 }
 
+function LogoutButton({ client, userId }: { client: SupabaseClient; userId: string }) {
+  const unsaved = useUnsavedText();
+  const [asking, setAsking] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  async function signOut() {
+    setSigningOut(true);
+    setFailed(false);
+    // The next person to use this browser must not find the text.
+    clearDraftCopies(userId);
+    try {
+      const { error } = await client.auth.signOut({ scope: "local" });
+      if (error) setFailed(true);
+    } catch {
+      setFailed(true);
+    } finally {
+      setSigningOut(false);
+    }
+  }
+
+  return (
+    <>
+      <button className="switch-account" type="button" disabled={signingOut} onClick={() => {
+        if (unsaved || hasDraftCopies(userId)) setAsking(true);
+        else void signOut();
+      }}>ログアウト</button>
+      {failed && <p className="draft-error" role="alert">ログアウトできませんでした。もう一度お試しください。</p>}
+      {asking && (
+        <ConfirmDialog
+          title="保存していない文章があります"
+          confirmLabel="消してログアウト"
+          onConfirm={signOut}
+          onClose={() => setAsking(false)}
+        >
+          <p>ログアウトすると、この端末に残っている書きかけの文章が消えます。残したいときは、先に下書きを保存してください。</p>
+        </ConfirmDialog>
+      )}
+    </>
+  );
+}
+
 const usedLink = "開いたリンクは、期限が切れているか、すでに使われています。";
 
 export default function DiaryReader({ groupId, entryId, writing }: Selection) {
   const inviteToken = useSyncExternalStore(subscribeToInviteLink, readInviteToken, () => null);
   const [user, setUser] = useState<User | null | undefined>();
   const [choosingPassword, setChoosingPassword] = useState(mailLink === "recovery");
-  const [signingOut, setSigningOut] = useState(false);
-  const [logoutError, setLogoutError] = useState(false);
   const [notice, setNotice] = useState("");
   const client = supabase;
 
@@ -490,57 +382,44 @@ export default function DiaryReader({ groupId, entryId, writing }: Selection) {
   if (user === undefined) return <main className="preview-shell"><p role="status">ログイン状態を確認中…</p></main>;
   if (!user) return <Login key={inviteToken} client={client} inviteToken={inviteToken} notice={notice} />;
 
-  async function signOut() {
-    if (!client) return;
-    setSigningOut(true);
-    setLogoutError(false);
-    try {
-      const { error } = await client.auth.signOut({ scope: "local" });
-      if (error) setLogoutError(true);
-    } catch {
-      setLogoutError(true);
-    } finally {
-      setSigningOut(false);
-    }
-  }
-
   return (
-    <div className="preview-shell">
-      <header className="app-header">
-        <Link className="brand" href="/">Tsuzuria</Link>
-        <button className="switch-account" onClick={signOut} disabled={signingOut}>ログアウト</button>
-      </header>
-      <main className="app-content">
-        {logoutError && <p role="alert">ログアウトできませんでした。もう一度お試しください。</p>}
-        {notice && (
-          <div className="app-notice" role="status">
-            <p>{notice}</p>
-            <button className="back-link" type="button" onClick={() => setNotice("")}>閉じる</button>
-          </div>
-        )}
-        {choosingPassword ? (
-          <NewPassword
-            client={client}
-            email={user.email}
-            onChanged={() => {
-              setChoosingPassword(false);
-              setNotice("パスワードを変更しました。");
-            }}
-            onSkip={() => setChoosingPassword(false)}
-          />
-        ) : inviteToken !== null ? (
-          <GroupMembershipForm key={JSON.stringify([user.id, inviteToken])} client={client} user={user} inviteToken={inviteToken} onCancel={clearInviteLink} />
-        ) : (
-          <DiarySession
-            key={JSON.stringify([user.id, groupId])}
-            client={client}
-            user={user}
-            groupId={groupId}
-            entryId={entryId}
-            writing={writing}
-          />
-        )}
-      </main>
-    </div>
+    <UnsavedTextProvider>
+      <div className="preview-shell">
+        <header className="app-header">
+          <GuardedLink className="brand" href="/">Tsuzuria</GuardedLink>
+          <LogoutButton client={client} userId={user.id} />
+        </header>
+        <main className="app-content">
+          {notice && (
+            <div className="app-notice" role="status">
+              <p>{notice}</p>
+              <button className="back-link" type="button" onClick={() => setNotice("")}>閉じる</button>
+            </div>
+          )}
+          {choosingPassword ? (
+            <NewPassword
+              client={client}
+              email={user.email}
+              onChanged={() => {
+                setChoosingPassword(false);
+                setNotice("パスワードを変更しました。");
+              }}
+              onSkip={() => setChoosingPassword(false)}
+            />
+          ) : inviteToken !== null ? (
+            <GroupMembershipForm key={JSON.stringify([user.id, inviteToken])} client={client} user={user} inviteToken={inviteToken} onCancel={clearInviteLink} />
+          ) : (
+            <DiarySession
+              key={JSON.stringify([user.id, groupId])}
+              client={client}
+              user={user}
+              groupId={groupId}
+              entryId={entryId}
+              writing={writing}
+            />
+          )}
+        </main>
+      </div>
+    </UnsavedTextProvider>
   );
 }
