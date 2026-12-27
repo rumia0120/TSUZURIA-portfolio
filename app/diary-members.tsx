@@ -95,7 +95,7 @@ export function MemberManagement({ client, group, members, onRemoved }: MemberMa
           onConfirm={() => remove(target)}
           onClose={() => setTarget(undefined)}
         >
-          <p>{target.display_name}さんは「{group.name}」の日記を読めなくなります。{target.display_name}さんが共有した日記も、グループに表示されなくなります。</p>
+          <p>{target.display_name}さんは「{group.name}」の日記を読めなくなります。{target.display_name}さんが共有した日記も、グループに表示されなくなり、30日たつと消えます。</p>
           {members.length <= 3
             ? <p>残りは{members.length - 1}人になります。3人そろうまで日記を渡せません。</p>
             : next && <p>番は{next.is_me ? "あなた" : `${next.display_name}さん`}に移ります。</p>}
