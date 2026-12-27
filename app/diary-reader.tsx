@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
+import { AccountSettings } from "./account-settings";
 import { ConfirmDialog } from "./confirm-dialog";
 import { mailLink, supabase } from "./diary-client";
 import type { Draft } from "./diary-draft";
@@ -15,15 +16,14 @@ import { DiaryReactions } from "./diary-reactions";
 import { Avatar, PencilIcon, PeopleIcon } from "./diary-ui";
 import { clearDraftCopies, clearDraftCopy, hasDraftCopies } from "./draft-copy";
 import { Login, NewPassword } from "./login";
-import { TurnEmailPreference } from "./turn-email-preference";
 import { GuardedLink, UnsavedTextProvider, useUnsavedText } from "./unsaved-text";
 
 type Selection = { groupId?: string; entryId?: string; writing?: boolean };
 type Turn = { writer_name: string | null; is_my_turn: boolean };
 type Group = { id: string; name: string };
-type Entry = { id: string; body: string; shared_at: string; author_name: string };
+type Entry = { id: string; body: string; shared_at: string; author_name: string; is_mine: boolean };
 type View =
-  | { kind: "groups"; groups: (Group & Turn)[] }
+  | { kind: "groups"; groups: (Group & Turn)[]; displayName: string | null }
   | { kind: "entries"; group: Group; entries: Entry[]; members: Member[]; me: Member }
   | { kind: "write"; group: Group; draft: Draft | null }
   | { kind: "entry"; group: Group; entry: Entry }
@@ -57,9 +57,14 @@ const turnNote: Record<TurnState, string> = {
 
 async function loadView(client: SupabaseClient, { groupId, entryId, writing }: Selection): Promise<View> {
   if (!groupId) {
-    const { data, error } = await client.rpc("read_my_diary_groups").order("name");
-    if (error) throw error;
-    return { kind: "groups", groups: data };
+    const [groups, profile] = await Promise.all([
+      client.rpc("read_my_diary_groups").order("name"),
+      // RLS limits profile reads to the signed-in reader's own row.
+      client.from("profiles").select("display_name").maybeSingle(),
+    ]);
+    if (groups.error) throw groups.error;
+    if (profile.error) throw profile.error;
+    return { kind: "groups", groups: groups.data, displayName: profile.data?.display_name ?? null };
   }
   if (!uuid.test(groupId) || (entryId && !uuid.test(entryId))) return { kind: "missing" };
 
@@ -96,7 +101,42 @@ async function loadView(client: SupabaseClient, { groupId, entryId, writing }: S
   return me ? { kind: "entries", group: group.data, entries: entries.data, members, me } : { kind: "missing" };
 }
 
-type DiaryContentProps = Selection & { client: SupabaseClient; user: User };
+type DeleteEntryProps = { client: SupabaseClient; entryId: string; onDeleted: () => void };
+
+function DeleteEntry({ client, entryId, onDeleted }: DeleteEntryProps) {
+  const [asking, setAsking] = useState(false);
+
+  async function deleteEntry() {
+    try {
+      const { error } = await client.rpc("delete_diary_entry", { target_entry: entryId, is_shared: true });
+      if (error?.code === "P0002") return "この日記は見つかりませんでした。すでに消えていないか、日記一覧で確かめてください。";
+      if (error) throw error;
+    } catch {
+      return "日記を消せませんでした。もう一度お試しください。";
+    }
+    onDeleted();
+  }
+
+  return (
+    <>
+      <button className="back-link danger-link" type="button" onClick={() => setAsking(true)}>この日記を消す</button>
+      {asking && (
+        <ConfirmDialog
+          title="この日記を消しますか？"
+          confirmLabel="消す"
+          pendingLabel="消しています…"
+          onConfirm={deleteEntry}
+          onClose={() => setAsking(false)}
+        >
+          <p>グループの全員から見えなくなり、届いたリアクションも消えます。元に戻せません。</p>
+          <p>すでに読まれた内容や、画面を写したものまでは消せません。</p>
+        </ConfirmDialog>
+      )}
+    </>
+  );
+}
+
+type DiaryContentProps = Selection & { client: SupabaseClient; user: User; onAccountDeleted: () => Promise<void> };
 
 function DiarySession(props: DiaryContentProps) {
   // Outlives the screens of one group, so that the list can tell what was just done on another screen.
@@ -112,7 +152,7 @@ function DiarySession(props: DiaryContentProps) {
 }
 
 function DiaryContent({
-  client, user, groupId, entryId, writing, notice, onNotice,
+  client, user, groupId, entryId, writing, onAccountDeleted, notice, onNotice,
 }: DiaryContentProps & { notice: string; onNotice: (notice: string) => void }) {
   const router = useRouter();
   const [creatingGroup, setCreatingGroup] = useState(false);
@@ -197,7 +237,7 @@ function DiaryContent({
             ))}
           </div>
         )}
-        <TurnEmailPreference client={client} hasVerifiedEmail={Boolean(user.email && user.email_confirmed_at)} />
+        <AccountSettings client={client} user={user} displayName={view.displayName} onDeleted={onAccountDeleted} />
       </>
     );
   }
@@ -307,6 +347,12 @@ function DiaryContent({
         <div className="paper-body reader-body">{view.entry.body}</div>
         <DiaryReactions client={client} entryId={view.entry.id} userId={user.id} />
       </article>
+      {view.entry.is_mine && (
+        <DeleteEntry client={client} entryId={view.entry.id} onDeleted={() => {
+          onNotice("日記を消しました。");
+          router.replace(groupLink);
+        }} />
+      )}
     </>
   );
 }
@@ -382,6 +428,13 @@ export default function DiaryReader({ groupId, entryId, writing }: Selection) {
   if (user === undefined) return <main className="preview-shell"><p role="status">ログイン状態を確認中…</p></main>;
   if (!user) return <Login key={inviteToken} client={client} inviteToken={inviteToken} notice={notice} />;
 
+  async function finishDeletion(userId: string) {
+    clearDraftCopies(userId);
+    // The account is already gone, so there is nothing to undo when this request fails.
+    await client?.auth.signOut({ scope: "local" }).catch(() => {});
+    setNotice("退会しました。日記とアカウントの情報を消しました。ご利用ありがとうございました。");
+  }
+
   return (
     <UnsavedTextProvider>
       <div className="preview-shell">
@@ -416,6 +469,7 @@ export default function DiaryReader({ groupId, entryId, writing }: Selection) {
               groupId={groupId}
               entryId={entryId}
               writing={writing}
+              onAccountDeleted={() => finishDeletion(user.id)}
             />
           )}
         </main>

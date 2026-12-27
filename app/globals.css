@@ -336,12 +336,15 @@ h1 + .group-list { margin-top: 20px; }
 .group-form { max-width: 28rem; margin-bottom: 16px; }
 .group-settings { margin-top: 44px; }
 .group-settings .section-heading { color: var(--muted); }
-.leave-group { margin-top: 12px; }
+.leave-group, .delete-account { margin-top: 12px; }
 .danger-link { color: #843420; }
 .confirm-dialog { margin: auto; width: min(28rem, calc(100% - 2rem)); padding: 24px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); color: var(--ink); }
 .confirm-dialog::backdrop { background: #302b2580; }
 .confirm-dialog h2 { margin-bottom: 10px; font: 700 1.25rem/1.45 var(--serif); overflow-wrap: anywhere; }
 .confirm-text { display: grid; gap: 10px; font-size: .95rem; line-height: 1.75; overflow-wrap: anywhere; }
+.confirm-text ul { padding-left: 1.3em; list-style: disc; }
+.confirm-check { display: flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 600; }
+.confirm-check input { flex: none; width: 20px; height: 20px; accent-color: var(--accent); }
 
 /* Members: the writing order as linked chips, and rows with a remove button for the manager. */
 .member-list { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 0; list-style: none; }
@@ -359,6 +362,14 @@ h1 + .group-list { margin-top: 20px; }
 .member-management li + li { border-top: 1px solid var(--card-line); }
 .member-management .member-name { flex: 1; }
 .member-management .back-link { flex: none; justify-content: center; min-width: 44px; margin-bottom: 0; }
+
+.settings-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; padding: 16px 18px; border: 1px solid var(--card-line); border-radius: var(--radius); background: var(--card); box-shadow: var(--shadow-sm); }
+.settings-card h3 { margin-bottom: 4px; font: 700 1rem/1.4 var(--serif); }
+.display-name-fields { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+.display-name-fields input { flex: 1 1 11rem; min-width: 0; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 5px; background: var(--paper); }
+.display-name-fields input:focus-visible { outline: 2px solid var(--accent); }
+.account-email { overflow-wrap: anywhere; }
+.account-settings .turn-email-preference { margin-top: 16px; }
 
 /* Messages about the account or the writer's own text. */
 .login-notice, .app-notice, .draft-restored { display: grid; gap: 6px; padding: 12px 14px; border-radius: 12px; background: var(--accent-soft); color: var(--accent-ink); font-size: .9rem; line-height: 1.75; }
