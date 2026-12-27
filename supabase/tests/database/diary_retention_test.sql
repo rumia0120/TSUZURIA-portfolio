@@ -2,7 +2,7 @@ begin;
 
 create extension if not exists pgtap with schema extensions;
 set local search_path to public, extensions;
-select plan(12);
+select plan(13);
 
 create function pg_temp.person(member integer) returns uuid
 language sql immutable as $$
@@ -56,7 +56,14 @@ insert into public.diary_reactions (entry_id, user_id, kind, member_id) values
   ('c3000000-0000-0000-0000-000000000103', pg_temp.person(5), 'smile', pg_temp.seat(1, 6)),
   ('c3000000-0000-0000-0000-000000000105', pg_temp.person(2), 'heart', pg_temp.seat(1, 3));
 insert into diary_private.diary_invites (token_hash, group_id, expires_at, accepted_by)
-values (sha256('retention notebook 2'), pg_temp.notebook(2), now() - interval '50 days', pg_temp.person(3));
+values
+  (sha256('retention notebook 2'), pg_temp.notebook(2), now() - interval '50 days', pg_temp.person(3)),
+  (sha256('person 1 first'), pg_temp.notebook(1), now() - interval '53 days', pg_temp.person(1)),
+  (sha256('person 1 again'), pg_temp.notebook(1), now() - interval '29 days', pg_temp.person(1)),
+  (sha256('person 2'), pg_temp.notebook(1), now() - interval '53 days', pg_temp.person(2)),
+  (sha256('person 4'), pg_temp.notebook(1), now() - interval '53 days', pg_temp.person(4)),
+  (sha256('person 5'), pg_temp.notebook(1), now() - interval '53 days', pg_temp.person(5)),
+  (sha256('unused'), pg_temp.notebook(1), now() + interval '1 day', null);
 
 select ok(
   not has_function_privilege('anon', 'diary_private.erase_ended_memberships()', 'execute')
@@ -91,6 +98,11 @@ select ok((
 ) and not exists (
   select 1 from diary_private.diary_invites where group_id = pg_temp.notebook(2)
 ), 'A notebook goes only once every membership in it is erased');
+select ok((
+  select count(*) = 4 and bool_and(i.token_hash in (
+    sha256('person 1 again'), sha256('person 2'), sha256('person 5'), sha256('unused')))
+  from diary_private.diary_invites i where i.group_id = pg_temp.notebook(1)
+), 'The links of the erased memberships go, and the links of the others stay');
 select ok((
   select count(*) = 5 from auth.users where id::text like 'c1000000-%'
 ) and (

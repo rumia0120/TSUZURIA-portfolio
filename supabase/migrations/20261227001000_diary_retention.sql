@@ -1,5 +1,5 @@
 -- Nobody can read a diary once its author has left, so keep it for 30 days in case the author asks for it, then erase it.
--- The rest of the ended membership goes with it: its reactions, its dates, and the notebook if nobody else belongs to it.
+-- The rest of the ended membership goes with it: its reactions, its dates, the link it joined with, and the notebook if nobody else belongs to it.
 create function diary_private.erase_ended_memberships()
 returns void
 language plpgsql security invoker set search_path = ''
@@ -21,6 +21,10 @@ begin
   where m.id = r.member_id and m.left_at <= cutoff;
   delete from public.diary_entries e using public.group_members m
   where m.group_id = e.group_id and m.id = e.author_member_id and m.left_at <= cutoff;
+  -- A link works for 7 days, so one that expired later than 7 days after the exit was made for a later membership.
+  delete from diary_private.diary_invites i using public.group_members m
+  where m.group_id = i.group_id and m.user_id = i.accepted_by and m.left_at <= cutoff
+    and i.expires_at <= m.left_at + interval '7 days';
   delete from public.group_members m where m.left_at <= cutoff;
 
   -- Nobody can open a group that has no memberships left.
