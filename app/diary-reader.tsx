@@ -5,10 +5,11 @@ import { useRouter } from "next/navigation";
 import type { FormEvent } from "react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
-import { supabase } from "./diary-client";
-import { clearInviteLink, GroupMembershipForm, InviteLink, isInviteToken, LeaveGroup, readInviteToken, subscribeToInviteLink } from "./diary-groups";
+import { mailLink, supabase } from "./diary-client";
+import { clearInviteLink, GroupMembershipForm, InviteLink, LeaveGroup, readInviteToken, subscribeToInviteLink } from "./diary-groups";
 import { DiaryReactions } from "./diary-reactions";
 import { Avatar, PencilIcon, PeopleIcon } from "./diary-ui";
+import { Login, NewPassword } from "./login";
 import { TurnEmailPreference } from "./turn-email-preference";
 
 type Selection = { groupId?: string; entryId?: string; writing?: boolean };
@@ -91,88 +92,6 @@ async function loadView(client: SupabaseClient, { groupId, entryId, writing }: S
   if (membership.error) throw membership.error;
   if (!turn?.data || !membership.data) return { kind: "missing" };
   return { kind: "entries", group: group.data, entries: entries.data, turn: turn.data, membershipId: membership.data.id };
-}
-
-function Login({ client, inviteToken }: { client: SupabaseClient; inviteToken: string | null }) {
-  const invited = isInviteToken(inviteToken);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState("");
-  const [showRegistrationGuide, setShowRegistrationGuide] = useState(false);
-  const [registering, setRegistering] = useState(false);
-
-  async function submitCredentials(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    setPending(true);
-    setError("");
-    setShowRegistrationGuide(false);
-    try {
-      const credentials = {
-        email: String(form.get("email")).trim(),
-        password: String(form.get("password")),
-      };
-      if (registering) {
-        const { data, error } = await client.auth.signUp({
-          ...credentials,
-          options: { emailRedirectTo: `${window.location.origin}/` },
-        });
-        const alreadyRegistered = error?.code === "user_already_exists" || error?.code === "email_exists";
-        if (error && !alreadyRegistered) {
-          setError("アカウントを作成できませんでした。入力内容を確認してください。");
-        } else if (!data?.session) {
-          setShowRegistrationGuide(true);
-        }
-      } else {
-        const { error } = await client.auth.signInWithPassword(credentials);
-        if (error) setError("ログインできませんでした。入力内容を確認してください。");
-      }
-    } catch {
-      setError("接続できませんでした。少し待ってからお試しください。");
-    } finally {
-      setPending(false);
-    }
-  }
-
-  return (
-    <main className="preview-shell welcome">
-      <section className="login-panel" aria-labelledby="login-title">
-        <div className="brand">Tsuzuria</div>
-        <h1 id="login-title">{registering ? "新規登録" : "ログイン"}</h1>
-        {invited && !registering && <p className="muted">グループに参加するためにログインしてください。</p>}
-        <form className="reader-login" onSubmit={submitCredentials}>
-          <label>メールアドレス<input name="email" type="email" autoComplete="username" required /></label>
-          <label>パスワード<input key={registering ? "new-password" : "current-password"} name="password" type="password" autoComplete={registering ? "new-password" : "current-password"} required /></label>
-          {error && <p role="alert">{error}</p>}
-          {showRegistrationGuide && (
-            <div role="status">
-              <p>確認メールが届いたら、リンクを開いて登録を完了してください。</p>
-              <p>すでにアカウントをお持ちの場合は、そのままログインできます。</p>
-              {invited && <p>メール確認後は、元の招待リンクからグループに参加できます。</p>}
-            </div>
-          )}
-          <button type="submit" disabled={pending}>
-            {registering ? (pending ? "作成中…" : "アカウントを作る") : (pending ? "ログイン中…" : "ログイン")}
-          </button>
-        </form>
-        <div className="draft-actions">
-          <button className="back-link" type="button" disabled={pending} onClick={() => {
-            setRegistering((previous) => !previous);
-            setError("");
-            setShowRegistrationGuide(false);
-          }}>{registering ? (showRegistrationGuide ? "ログインへ" : "ログインに戻る") : "新規登録"}</button>
-          {invited && (
-            <button className="back-link" type="button" disabled={pending} onClick={clearInviteLink}>招待を閉じる</button>
-          )}
-        </div>
-        {inviteToken !== null && !invited && (
-          <div className="invite-panel">
-            <p role="alert">この招待リンクは使えません。招待した人に新しいリンクをお願いしてください。</p>
-            <button className="back-link" type="button" onClick={clearInviteLink}>招待を閉じる</button>
-          </div>
-        )}
-      </section>
-    </main>
-  );
 }
 
 type DiaryDraftProps = {
@@ -370,6 +289,7 @@ function DiaryContent({
     return <GroupMembershipForm client={client} user={user} onCancel={() => setCreatingGroup(false)} />;
   }
   if (view.kind === "groups") {
+    const justRegistered = mailLink === "signup";
     const myTurnGroups = view.groups.filter((group) => group.is_my_turn);
     return (
       <>
@@ -401,8 +321,9 @@ function DiaryContent({
         {view.groups.length === 0 ? (
           <div className="empty-card">
             <span className="notebook-icon" aria-hidden="true" />
-            <p className="empty-title">参加中のグループはありません</p>
-            <p className="muted">グループを作って友だちを招待するか、届いた招待リンクから参加できます。</p>
+            <p className="empty-title">{justRegistered ? "登録が終わりました" : "参加中のグループはありません"}</p>
+            <p>友だちから招待リンクが届いている方は、<strong>そのリンクをもう一度開いてください。</strong>グループに参加できます。</p>
+            <p className="muted">自分でグループを作って、友だちを招待することもできます。</p>
             <button className="write-link" type="button" onClick={() => setCreatingGroup(true)}>グループを作る</button>
           </div>
         ) : (
@@ -512,22 +433,36 @@ function DiaryContent({
   );
 }
 
+const usedLink = "開いたリンクは、期限が切れているか、すでに使われています。";
+
 export default function DiaryReader({ groupId, entryId, writing }: Selection) {
   const inviteToken = useSyncExternalStore(subscribeToInviteLink, readInviteToken, () => null);
   const [user, setUser] = useState<User | null | undefined>();
+  const [choosingPassword, setChoosingPassword] = useState(mailLink === "recovery");
   const [signingOut, setSigningOut] = useState(false);
   const [logoutError, setLogoutError] = useState(false);
+  const [notice, setNotice] = useState("");
   const client = supabase;
 
   useEffect(() => {
     if (!client) return;
-    const { data } = client.auth.onAuthStateChange((_event, session) => setUser(session?.user ?? null));
+    const { data } = client.auth.onAuthStateChange((event, session) => {
+      setUser(session?.user ?? null);
+      if (!session) setChoosingPassword(false);
+      if (event === "SIGNED_IN" || event === "SIGNED_OUT") setNotice("");
+      if (event === "INITIAL_SESSION" && mailLink === "failed") {
+        window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+        setNotice(session
+          ? `${usedLink}パスワードを変えたいときは、ログアウトして「パスワードを忘れた方」から新しいメールを受け取ってください。`
+          : `${usedLink}まずログインをお試しください。できないときは、下のボタンから新しいメールを受け取れます。`);
+      }
+    });
     return () => data.subscription.unsubscribe();
   }, [client]);
 
   if (!client) return <main className="preview-shell">Supabase の接続設定を確認してください。</main>;
   if (user === undefined) return <main className="preview-shell"><p role="status">ログイン状態を確認中…</p></main>;
-  if (!user) return <Login key={inviteToken} client={client} inviteToken={inviteToken} />;
+  if (!user) return <Login key={inviteToken} client={client} inviteToken={inviteToken} notice={notice} />;
 
   async function signOut() {
     if (!client) return;
@@ -551,9 +486,34 @@ export default function DiaryReader({ groupId, entryId, writing }: Selection) {
       </header>
       <main className="app-content">
         {logoutError && <p role="alert">ログアウトできませんでした。もう一度お試しください。</p>}
-        {inviteToken !== null
-          ? <GroupMembershipForm key={JSON.stringify([user.id, inviteToken])} client={client} user={user} inviteToken={inviteToken} onCancel={clearInviteLink} />
-          : <DiarySession key={JSON.stringify([user.id, groupId])} client={client} user={user} groupId={groupId} entryId={entryId} writing={writing} />}
+        {notice && (
+          <div className="app-notice" role="status">
+            <p>{notice}</p>
+            <button className="back-link" type="button" onClick={() => setNotice("")}>閉じる</button>
+          </div>
+        )}
+        {choosingPassword ? (
+          <NewPassword
+            client={client}
+            email={user.email}
+            onChanged={() => {
+              setChoosingPassword(false);
+              setNotice("パスワードを変更しました。");
+            }}
+            onSkip={() => setChoosingPassword(false)}
+          />
+        ) : inviteToken !== null ? (
+          <GroupMembershipForm key={JSON.stringify([user.id, inviteToken])} client={client} user={user} inviteToken={inviteToken} onCancel={clearInviteLink} />
+        ) : (
+          <DiarySession
+            key={JSON.stringify([user.id, groupId])}
+            client={client}
+            user={user}
+            groupId={groupId}
+            entryId={entryId}
+            writing={writing}
+          />
+        )}
       </main>
     </div>
   );

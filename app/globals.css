@@ -255,7 +255,7 @@ h1 + .group-list { margin-top: 20px; }
 }
 
 .reader-login { display: grid; gap: 16px; margin-top: 22px; }
-.reader-login label { display: grid; gap: 6px; font-size: .9rem; }
+.reader-login label, .noted-field { display: grid; gap: 6px; font-size: .9rem; }
 .reader-login input { background: var(--paper); border: 1px solid var(--line); border-radius: 5px; padding: 10px 12px; }
 .reader-login input:focus-visible { outline: 2px solid var(--accent); }
 .reader-login button { background: #a44932; color: white; border-radius: 10px; font-weight: 600; min-height: 44px; }
@@ -341,6 +341,13 @@ h1 + .group-list { margin-top: 20px; }
 .leave-dialog::backdrop { background: #302b2580; }
 .leave-dialog h2 { margin-bottom: 10px; font: 700 1.25rem/1.45 var(--serif); }
 .leave-dialog p { overflow-wrap: anywhere; }
+
+/* Messages about the account. */
+.login-notice, .app-notice { display: grid; gap: 6px; padding: 12px 14px; border-radius: 12px; background: var(--accent-soft); color: var(--accent-ink); font-size: .9rem; line-height: 1.75; }
+.app-notice { margin-bottom: 18px; }
+.app-notice .back-link { justify-self: start; margin-bottom: 0; font-weight: 600; }
+.login-links { display: flex; flex-wrap: wrap; gap: 0 20px; margin-top: 12px; }
+.login-links .back-link { margin-bottom: 0; }
 .invite-panel { margin-top: 16px; padding: 16px 18px; border: 1px solid var(--card-line); border-radius: var(--radius); background: var(--card); box-shadow: var(--shadow-sm); }
 .invite-panel :is(h2, h3) { font-weight: 700; margin-bottom: 4px; }
 .invite-link { display: grid; gap: 4px; font-size: .9rem; margin-top: 10px; }
