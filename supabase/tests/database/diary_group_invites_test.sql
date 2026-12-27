@@ -2,7 +2,7 @@ begin;
 
 create extension if not exists pgtap with schema extensions;
 set local search_path to public, extensions;
-select plan(53);
+select plan(55);
 
 insert into auth.users (id, email)
 select ('10000000-0000-0000-0000-00000000000' || member)::uuid,
@@ -176,6 +176,19 @@ select throws_ok(
   $$select public.preview_diary_invite(current_setting('test.diary_invite_3'))$$,
   '23505', null, 'Preview tells an existing member that a different link is unnecessary'
 );
+
+-- The later checks reuse this link after its expiry. These two run while it is
+-- still inside the seven days, so only the single-use rule can reject it.
+set local "request.jwt.claim.sub" = '10000000-0000-0000-0000-000000000003';
+select throws_ok(
+  $$select public.preview_diary_invite(current_setting('test.diary_invite_2'))$$,
+  'P0002', null, 'A used link reveals no group name to another account before it expires'
+);
+select throws_ok(
+  $$select public.accept_diary_invite(current_setting('test.diary_invite_2'), null)$$,
+  'P0002', null, 'A used link cannot be used again by another account before it expires'
+);
+set local "request.jwt.claim.sub" = '10000000-0000-0000-0000-000000000002';
 
 reset role;
 update diary_private.diary_invites
