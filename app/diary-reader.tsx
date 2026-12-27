@@ -7,6 +7,8 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { mailLink, supabase } from "./diary-client";
 import { clearInviteLink, GroupMembershipForm, InviteLink, LeaveGroup, readInviteToken, subscribeToInviteLink } from "./diary-groups";
+import type { Member } from "./diary-members";
+import { MemberList, MemberManagement, readMembers } from "./diary-members";
 import { DiaryReactions } from "./diary-reactions";
 import { Avatar, PencilIcon, PeopleIcon } from "./diary-ui";
 import { Login, NewPassword } from "./login";
@@ -14,13 +16,12 @@ import { TurnEmailPreference } from "./turn-email-preference";
 
 type Selection = { groupId?: string; entryId?: string; writing?: boolean };
 type Turn = { writer_name: string | null; is_my_turn: boolean };
-type Group = { id: string; name: string; created_by: string | null };
-type GroupCard = Pick<Group, "id" | "name"> & Turn;
+type Group = { id: string; name: string };
 type Entry = { id: string; body: string; shared_at: string; author_name: string };
 type Draft = Pick<Entry, "id" | "body">;
 type View =
-  | { kind: "groups"; groups: GroupCard[] }
-  | { kind: "entries"; group: Group; entries: Entry[]; turn: Turn; membershipId: string }
+  | { kind: "groups"; groups: (Group & Turn)[] }
+  | { kind: "entries"; group: Group; entries: Entry[]; members: Member[]; me: Member }
   | { kind: "write"; group: Group; draft: Draft | null }
   | { kind: "entry"; group: Group; entry: Entry }
   | { kind: "missing" };
@@ -59,15 +60,14 @@ async function loadView(client: SupabaseClient, { groupId, entryId, writing }: S
   }
   if (!uuid.test(groupId) || (entryId && !uuid.test(entryId))) return { kind: "missing" };
 
-  const group = await client.from("diary_groups").select("id, name, created_by").eq("id", groupId).maybeSingle();
+  const group = await client.from("diary_groups").select("id, name").eq("id", groupId).maybeSingle();
   if (group.error) throw group.error;
   if (!group.data) return { kind: "missing" };
 
-  const turn = entryId ? null : await client.rpc("read_diary_turn", { target_group: groupId }).maybeSingle<Turn>();
-  if (turn?.error) throw turn.error;
-  if (!entryId && !turn?.data) return { kind: "missing" };
   if (writing) {
-    if (!turn?.data?.is_my_turn) return { kind: "missing" };
+    const turn = await client.rpc("read_diary_turn", { target_group: groupId }).maybeSingle<Turn>();
+    if (turn.error) throw turn.error;
+    if (!turn.data?.is_my_turn) return { kind: "missing" };
     // RLS limits draft reads to the signed-in author.
     const { data, error } = await client.from("diary_entries").select("id, body")
       .eq("group_id", groupId).is("shared_at", null).maybeSingle();
@@ -84,14 +84,13 @@ async function loadView(client: SupabaseClient, { groupId, entryId, writing }: S
     if (error) throw error;
     return data ? { kind: "entry", group: group.data, entry: data } : { kind: "missing" };
   }
-  const [entries, membership] = await Promise.all([
+  const [entries, members] = await Promise.all([
     shared.order("shared_at", { ascending: false }),
-    client.from("group_members").select("id").eq("group_id", groupId).is("left_at", null).maybeSingle(),
+    readMembers(client, groupId),
   ]);
   if (entries.error) throw entries.error;
-  if (membership.error) throw membership.error;
-  if (!turn?.data || !membership.data) return { kind: "missing" };
-  return { kind: "entries", group: group.data, entries: entries.data, turn: turn.data, membershipId: membership.data.id };
+  const me = members.find((member) => member.is_me);
+  return me ? { kind: "entries", group: group.data, entries: entries.data, members, me } : { kind: "missing" };
 }
 
 type DiaryDraftProps = {
@@ -249,26 +248,33 @@ function DiaryDraft({ client, group, draft, onShared }: DiaryDraftProps) {
 type DiaryContentProps = Selection & { client: SupabaseClient; user: User };
 
 function DiarySession(props: DiaryContentProps) {
-  const [sharedEntryId, setSharedEntryId] = useState<string>();
+  // Outlives the screens of one group, so that the list can tell what was just done on another screen.
+  const [notice, setNotice] = useState("");
   return (
     <DiaryContent
       key={JSON.stringify([props.entryId, props.writing])}
       {...props}
-      sharedEntryId={sharedEntryId}
-      onShared={setSharedEntryId}
+      notice={notice}
+      onNotice={setNotice}
     />
   );
 }
 
 function DiaryContent({
-  client, user, groupId, entryId, writing, sharedEntryId, onShared,
-}: DiaryContentProps & { sharedEntryId?: string; onShared: (entryId: string) => void }) {
+  client, user, groupId, entryId, writing, notice, onNotice,
+}: DiaryContentProps & { notice: string; onNotice: (notice: string) => void }) {
   const router = useRouter();
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [leftGroup, setLeftGroup] = useState(false);
+  const [removals, setRemovals] = useState(0);
   const [view, setView] = useState<View | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const onList = !entryId && !writing;
+
+  useEffect(() => {
+    if (!onList) onNotice("");
+  }, [onList, onNotice]);
 
   useEffect(() => {
     if (leftGroup) return;
@@ -347,23 +353,26 @@ function DiaryContent({
 
   const groupLink = `/?group=${view.group.id}`;
   if (view.kind === "write") {
-    return <DiaryDraft client={client} group={view.group} draft={view.draft} onShared={onShared} />;
+    return <DiaryDraft client={client} group={view.group} draft={view.draft} onShared={() => onNotice("日記を共有しました。")} />;
   }
   if (view.kind === "entries") {
-    const state = turnState(view.turn);
+    const { group, members, me } = view;
+    const writer = members.find((member) => member.is_writer);
+    const manager = members.find((member) => member.is_manager);
+    const turn = { writer_name: writer?.display_name ?? null, is_my_turn: me.is_writer };
+    const state = turnState(turn);
     const waiting = state === "waiting";
-    const canInvite = view.group.created_by === user.id;
+    // A new key drops the link on screen after a removal, because the removal cancels it.
+    const invite = <InviteLink key={removals} client={client} groupId={group.id} headingLevel={waiting ? 2 : 3} />;
     return (
       <>
         <Link className="back-link" href="/">← マイグループ</Link>
-        <h1>{view.group.name}</h1>
-        {sharedEntryId && view.entries.some((entry) => entry.id === sharedEntryId) && (
-          <p className="share-status" role="status">日記を共有しました。</p>
-        )}
+        <h1>{group.name}</h1>
+        {notice && <p className="share-status" role="status">{notice}</p>}
         <section className={`turn-card is-${state}`} aria-label="日記の順番">
           <span className="turn-icon" aria-hidden="true">{waiting ? <PeopleIcon /> : <PencilIcon />}</span>
           <div className="turn-copy">
-            <p className="turn-title">{turnLabel(view.turn)}</p>
+            <p className="turn-title">{turnLabel(turn)}</p>
             <p className="turn-text">{turnNote[state]}</p>
           </div>
           {state === "mine" && <Link className="write-link" href={`${groupLink}&write=1`}>日記を書く</Link>}
@@ -373,7 +382,8 @@ function DiaryContent({
             </button>
           )}
         </section>
-        {waiting && canInvite && <InviteLink client={client} groupId={view.group.id} />}
+        {waiting && me.is_manager && invite}
+        <MemberList members={members} />
         <h2 className="section-heading">日記一覧 <span className="count-pill">{view.entries.length}件</span></h2>
         {view.entries.length === 0 ? (
           <div className="empty-card">
@@ -402,12 +412,28 @@ function DiaryContent({
         )}
         <section className="group-settings" aria-labelledby="group-settings-title">
           <h2 className="section-heading" id="group-settings-title">グループの管理</h2>
-          {!waiting && canInvite && <InviteLink client={client} groupId={view.group.id} headingLevel={3} />}
+          {me.is_manager ? (
+            <>
+              {!waiting && invite}
+              <MemberManagement
+                client={client}
+                group={group}
+                members={members}
+                onRemoved={(member) => {
+                  onNotice(`${member.display_name}さんを外しました。`);
+                  setRemovals((n) => n + 1);
+                  setAttempt((n) => n + 1);
+                }}
+              />
+            </>
+          ) : (
+            manager && <p className="muted">招待とメンバーの変更は、{manager.display_name}さんができます。</p>
+          )}
           <LeaveGroup
             client={client}
-            groupId={view.group.id}
-            groupName={view.group.name}
-            membershipId={view.membershipId}
+            group={group}
+            me={me}
+            memberCount={members.length}
             onLeft={() => {
               setLeftGroup(true);
               setView(null);
