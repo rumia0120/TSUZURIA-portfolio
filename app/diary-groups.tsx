@@ -4,6 +4,8 @@ import { useRouter } from "next/navigation";
 import type { FormEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
+import { ConfirmDialog } from "./confirm-dialog";
+import type { Member } from "./diary-members";
 
 const tokenPattern = /^[0-9a-f]{64}$/;
 const groupIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -28,9 +30,12 @@ export function clearInviteLink() {
 }
 
 function membershipError(code: string | undefined, joining: boolean) {
+  if (code === "54000") {
+    return "参加できるグループは20個までです。使っていないグループから退出すると、参加や作成ができるようになります。";
+  }
   if (!joining) {
     return code === "22023"
-      ? "グループ名と表示名を確認してください。"
+      ? "グループ名と表示名を確認してください。空白や見えない文字だけの名前は使えません。"
       : "グループを作成できませんでした。もう一度お試しください。";
   }
 
@@ -38,7 +43,7 @@ function membershipError(code: string | undefined, joining: boolean) {
     case "P0002": return "この招待リンクは使えません。招待した人に新しいリンクをお願いしてください。";
     case "23514": return "グループが定員に達しています。";
     case "23505": return "このグループにはすでに参加しています。";
-    case "22023": return "表示名を確認してください。";
+    case "22023": return "表示名を確認してください。空白や見えない文字だけの名前は使えません。";
     default: return "グループに参加できませんでした。もう一度お試しください。";
   }
 }
@@ -162,10 +167,16 @@ export function GroupMembershipForm({ client, user, inviteToken, onCancel }: Mem
         <p className="muted" role="status">{joining ? "招待の内容を確認中…" : "読み込み中…"}</p>
       ) : (
         <>
-          {joining && <p className="muted">{user.email ? `${user.email} で参加します。` : "ログイン中のアカウントで参加します。"}</p>}
+          {joining && details.profile && <p>「{details.profile.display_name}」という名前で参加します。</p>}
+          {joining && user.email && <p className="muted">{user.email} でログイン中です。メールアドレスは、ほかのメンバーには見えません。</p>}
           <form className="reader-login group-form" onSubmit={submit}>
             {!joining && <label>グループ名<input name="groupName" maxLength={100} required /></label>}
-            {!details.profile && <label>表示名<input name="displayName" autoComplete="nickname" maxLength={80} required /></label>}
+            {!details.profile && (
+              <div className="noted-field">
+                <label>表示名<input name="displayName" autoComplete="nickname" maxLength={80} required aria-describedby="display-name-note" /></label>
+                <p className="muted" id="display-name-note">ほかのメンバーに見える名前です。あとから変えられます。</p>
+              </div>
+            )}
             {error && <p className="draft-error" role="alert">{error}</p>}
             <button type="submit" disabled={pending}>
               {pending ? (joining ? "参加中…" : "作成中…") : (joining ? "参加する" : "作成する")}
@@ -201,7 +212,9 @@ export function InviteLink({ client, groupId, headingLevel = 2 }: InviteLinkProp
       if (error || typeof data !== "string" || !tokenPattern.test(data)) {
         setError(error?.code === "23514"
           ? "グループが定員に達しています。"
-          : "招待リンクを発行できませんでした。");
+          : error?.code === "54000"
+            ? "使われていない招待リンクが10本あります。取り消すと、新しく発行できます。"
+            : "招待リンクを発行できませんでした。");
         return;
       }
 
@@ -210,6 +223,27 @@ export function InviteLink({ client, groupId, headingLevel = 2 }: InviteLinkProp
       setLink(invite.href);
     } catch {
       setError("招待リンクを発行できませんでした。");
+    } finally {
+      requestPending.current = false;
+      setPending(false);
+    }
+  }
+
+  async function revokeInvites() {
+    if (requestPending.current) return;
+    requestPending.current = true;
+    setPending(true);
+    setError("");
+    setMessage("");
+    try {
+      const { data, error } = await client.rpc("revoke_diary_invites", { target_group: groupId });
+      if (error || typeof data !== "number") throw error;
+      setLink("");
+      setMessage(data > 0
+        ? `使われていない招待リンクを${data}本取り消しました。`
+        : "使われていない招待リンクはありませんでした。");
+    } catch {
+      setError("招待リンクを取り消せませんでした。もう一度お試しください。");
     } finally {
       requestPending.current = false;
       setPending(false);
@@ -240,6 +274,7 @@ export function InviteLink({ client, groupId, headingLevel = 2 }: InviteLinkProp
         </button>
         {link && <button className="write-link" type="button" onClick={copyInvite} disabled={pending}>リンクをコピー</button>}
       </div>
+      <button className="back-link" type="button" onClick={revokeInvites} disabled={pending}>使われていないリンクをすべて取り消す</button>
       {message && <p className="muted" role="status">{message}</p>}
       {error && <p className="draft-error" role="alert">{error}</p>}
     </section>
@@ -248,65 +283,46 @@ export function InviteLink({ client, groupId, headingLevel = 2 }: InviteLinkProp
 
 type LeaveGroupProps = {
   client: SupabaseClient;
-  groupId: string;
-  groupName: string;
-  membershipId: string;
+  group: { id: string; name: string };
+  me: Member;
+  memberCount: number;
   onLeft: () => void;
 };
 
-export function LeaveGroup({ client, groupId, groupName, membershipId, onLeft }: LeaveGroupProps) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const requestPending = useRef(false);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState("");
+export function LeaveGroup({ client, group, me, memberCount, onLeft }: LeaveGroupProps) {
+  const [asking, setAsking] = useState(false);
 
   async function leave() {
-    if (requestPending.current) return;
-    requestPending.current = true;
-    setPending(true);
-    setError("");
-
     try {
       const { error } = await client.rpc("leave_diary_group", {
-        target_group: groupId,
-        expected_membership: membershipId,
+        target_group: group.id,
+        expected_membership: me.id,
       });
       if (error) throw error;
-      if (dialog.current?.open) onLeft();
     } catch {
-      requestPending.current = false;
-      setPending(false);
-      setError("退出できませんでした。もう一度お試しください。");
+      return "退出できませんでした。もう一度お試しください。";
     }
+    onLeft();
   }
 
   return (
     <div className="leave-group">
-      <button className="back-link danger-link" type="button" onClick={() => {
-        setError("");
-        dialog.current?.showModal();
-      }}>グループから退出</button>
-      <dialog
-        ref={dialog}
-        className="leave-dialog"
-        aria-labelledby="leave-title"
-        aria-describedby="leave-consequences"
-        onCancel={(event) => { if (requestPending.current) event.preventDefault(); }}
-      >
-        <h2 id="leave-title">グループから退出しますか？</h2>
-        <p id="leave-consequences">
-          退出すると「{groupName}」の日記を読めなくなります。あなたが共有した日記はグループに表示されなくなり、再参加しても表示されません。
-        </p>
-        {error && <p className="draft-error" role="alert">{error}</p>}
-        <div className="draft-actions">
-          <button className="write-link draft-save" type="button" disabled={pending} onClick={() => dialog.current?.close()}>
-            キャンセル
-          </button>
-          <button className="write-link" type="button" disabled={pending} onClick={leave}>
-            {pending ? "退出中…" : "退出する"}
-          </button>
-        </div>
-      </dialog>
+      <button className="back-link danger-link" type="button" onClick={() => setAsking(true)}>グループから退出</button>
+      {asking && (
+        <ConfirmDialog
+          title="グループから退出しますか？"
+          confirmLabel="退出する"
+          pendingLabel="退出中…"
+          onConfirm={leave}
+          onClose={() => setAsking(false)}
+        >
+          <p>「{group.name}」の日記を、自分が書いたものも含めて読めなくなります。</p>
+          <p>あなたが共有した日記はグループに表示されなくなります。もう一度参加しても、元には戻りません。</p>
+          <p>退出から30日たつと、日記のデータも消えます。すぐに消したい日記は退出する前に消し、残しておきたい日記は書き写してください。</p>
+          {memberCount === 3 && <p>残りが2人になるので、新しい人が参加するまで日記を渡せなくなります。</p>}
+          {me.is_manager && memberCount > 1 && <p>招待とメンバーの変更は、残ったメンバーに引き継ぎます。</p>}
+        </ConfirmDialog>
+      )}
     </div>
   );
 }
