@@ -16,6 +16,7 @@ import { DiaryReactions } from "./diary-reactions";
 import { Avatar, PencilIcon, PeopleIcon } from "./diary-ui";
 import { clearDraftCopies, clearDraftCopy, hasDraftCopies } from "./draft-copy";
 import { Login, NewPassword } from "./login";
+import { SiteFooter } from "./site-footer";
 import { GuardedLink, UnsavedTextProvider, useUnsavedText } from "./unsaved-text";
 
 type Selection = { groupId?: string; entryId?: string; writing?: boolean };
@@ -473,6 +474,7 @@ export default function DiaryReader({ groupId, entryId, writing }: Selection) {
             />
           )}
         </main>
+        <SiteFooter />
       </div>
     </UnsavedTextProvider>
   );

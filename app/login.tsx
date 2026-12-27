@@ -1,8 +1,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import Link from "next/link";
 import type { FormEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import { authErrorMessage, passwordMinimum } from "./auth-messages";
 import { clearInviteLink, isInviteToken } from "./diary-groups";
+import { SiteFooter } from "./site-footer";
 
 const screens = {
   login: { title: "ログイン", action: "ログイン", pending: "ログイン中…", failure: "ログインできませんでした。少し待ってからお試しください。" },
@@ -86,6 +88,17 @@ export function Login({ client, inviteToken, notice }: LoginProps) {
             <label>パスワード<input key="current-password" name="password" type="password" autoComplete="current-password" required /></label>
           )}
           {screen === "register" && <NewPasswordField label="パスワード" />}
+          {screen === "register" && (
+            <div className="noted-field">
+              <label className="confirm-check">
+                <input name="agreement" type="checkbox" required aria-describedby="agreement-note" />
+                <span>
+                  <Link href="/terms" target="_blank" prefetch={false}>利用規約</Link>と<Link href="/privacy" target="_blank" prefetch={false}>プライバシーポリシー</Link>に同意します
+                </span>
+              </label>
+              <p className="muted" id="agreement-note">13歳以上の方が使えます。18歳未満の方は、保護者の同意を得てから登録してください。</p>
+            </div>
+          )}
           {error && <p className="draft-error" role="alert">{error}</p>}
           {sent && (
             <div className="login-notice" role="status">
@@ -113,6 +126,7 @@ export function Login({ client, inviteToken, notice }: LoginProps) {
           </div>
         )}
       </section>
+      <SiteFooter />
     </main>
   );
 }
