@@ -1,8 +1,8 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
-// Set this to the day the texts are published, such as "2027年1月10日". Until then the pages say that they are drafts.
-const effectiveDate: string | null = null;
+// The day the terms and the privacy policy take effect. Change it when their text changes.
+const effectiveDate = "2027年2月1日";
 
 type LegalPageProps = { title: string; other: { href: string; title: string }; children: ReactNode };
 
@@ -12,9 +12,7 @@ export function LegalPage({ title, other, children }: LegalPageProps) {
       <header className="app-header"><Link className="brand" href="/">Tsuzuria</Link></header>
       <main className="app-content legal-page">
         <h1>{title}</h1>
-        {effectiveDate
-          ? <p className="muted">施行日：{effectiveDate}</p>
-          : <p className="login-notice">これは案です。内容はまだ確定していません。</p>}
+        <p className="muted">施行日：{effectiveDate}</p>
         {children}
         <p className="legal-links"><Link className="back-link" href={other.href}>{other.title}を読む</Link><Link className="back-link" href="/">TSUZURIA を開く</Link></p>
       </main>

@@ -69,7 +69,7 @@ DBを先に、アプリを後に更新します。前のアプリは新しいDB�
 3. 未適用のマイグレーションを、番号の小さい順に適用します。退出から30日たった人の日記を消す処理が、毎日3時17分（日本時間）に動き始めます。`select jobname, schedule, active from cron.job;` に `tsuzuria-erase-ended-memberships` があることを確かめ、翌日に `cron.job_run_details` で成功したことを確かめます。
 4. Dashboard の Authentication で、パスワードの最小文字数を8にします。
 5. 確認メールと再設定メールの文面を、[supabase/templates/](supabase/templates) の日本語に差し替えます。件名は [supabase/config.toml](supabase/config.toml) にあります。Free プランで2026年6月3日以降に作ったプロジェクトでは、[先に独自の SMTP などの設定が必要です](https://supabase.com/docs/guides/auth/auth-email-templates)。
-6. 利用規約とプライバシーポリシーの施行日を、[app/legal-page.tsx](app/legal-page.tsx) に入れます。入れるまでは、画面に「案」と表示されます。
+6. 利用規約かプライバシーポリシーの本文を変えたときは、[app/legal-page.tsx](app/legal-page.tsx) の施行日も変えます。
 7. アプリをデプロイします。
 
 `supabase/config.toml` はローカル用です。`supabase config push` で本番へ送ると、ローカル用の URL などで本番の設定を上書きします。

@@ -262,6 +262,7 @@ h1 + .group-list { margin-top: 20px; }
 .reader-login button { background: #a44932; color: white; border-radius: 10px; font-weight: 600; min-height: 44px; }
 .reader-login button:disabled { opacity: .65; }
 .back-link { display: inline-flex; align-items: center; }
+.noted-field .back-link { justify-self: start; margin-bottom: 0; }
 .reader-body { white-space: pre-wrap; }
 
 .diary-reactions { margin-top: 26px; padding-top: 15px; border-top: 1px dashed var(--line); }

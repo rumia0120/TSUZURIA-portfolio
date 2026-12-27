@@ -93,10 +93,11 @@ export function Login({ client, inviteToken, notice }: LoginProps) {
               <label className="confirm-check">
                 <input name="agreement" type="checkbox" required aria-describedby="agreement-note" />
                 <span>
-                  <Link href="/terms" target="_blank" prefetch={false}>利用規約</Link>と<Link href="/privacy" target="_blank" prefetch={false}>プライバシーポリシー</Link>に同意します
+                  <Link href="/terms" target="_blank" prefetch={false}>利用規約</Link>と<Link href="/privacy" target="_blank" prefetch={false}>プライバシーポリシー</Link>（国外の会社に情報を預けることを含みます）に同意します
                 </span>
               </label>
-              <p className="muted" id="agreement-note">13歳以上の方が使えます。18歳未満の方は、保護者の同意を得てから登録してください。</p>
+              <p className="muted" id="agreement-note">13歳以上の方が使えます。18歳未満の方は、保護者の同意を得てから登録してください。日記などの情報は、シンガポールや米国の会社のサービスに預けます。登録の前に、預ける会社と国を確かめてください。</p>
+              <Link className="back-link" href="/privacy#overseas" target="_blank" prefetch={false}>預ける会社と国を見る</Link>
             </div>
           )}
           {error && <p className="draft-error" role="alert">{error}</p>}
