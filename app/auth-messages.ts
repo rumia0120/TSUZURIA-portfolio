@@ -4,7 +4,7 @@ import type { AuthError } from "@supabase/supabase-js";
 export const passwordMinimum = 8;
 
 const messages: Record<string, string> = {
-  invalid_credentials: "メールアドレスかパスワードが違います。",
+  invalid_credentials: "メールアドレスかパスワードが違います。はじめての方は「新規登録」から始めてください。",
   email_not_confirmed: "メールアドレスの確認が終わっていません。届いたメールのリンクを開いてください。見当たらないときは、下の「確認メールを送り直す」を押してください。",
   email_address_invalid: "このメールアドレスは使えません。入力を確かめてください。",
   weak_password: `パスワードは${passwordMinimum}文字以上の、推測されにくいものにしてください。`,
