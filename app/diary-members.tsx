@@ -34,9 +34,11 @@ export function MemberList({ members }: { members: Member[] }) {
           <li key={member.id}>
             <span className={`member-chip${member.is_writer ? " is-writer" : ""}`}>
               <Avatar name={member.display_name} />
-              <span className="member-name">{member.display_name}</span>
-              {member.is_me && <span className="member-note">あなた</span>}
-              {member.is_writer && <span className="member-note is-writer">今の番</span>}
+              <span className="member-copy">
+                <span className="member-name">{member.display_name}</span>
+                {member.is_me && <span className="member-note">あなた</span>}
+                {member.is_writer && <span className="member-note is-writer">今の番</span>}
+              </span>
             </span>
           </li>
         ))}
@@ -89,6 +91,7 @@ export function MemberManagement({ client, group, members, onRemoved }: MemberMa
       </ul>
       {target && (
         <ConfirmDialog
+          danger
           title={`${target.display_name}さんを外しますか？`}
           confirmLabel="外す"
           pendingLabel="外しています…"

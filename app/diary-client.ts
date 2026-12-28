@@ -13,5 +13,17 @@ function readMailLink(): "signup" | "recovery" | "failed" | null {
   return type === "signup" || type === "recovery" ? type : null;
 }
 
+// Without a connection the client reports no login, but it keeps the stored one for the next try.
+export function loginIsStored(): boolean {
+  try {
+    return Object.keys(window.localStorage).some((key) => /^sb-.+-auth-token$/.test(key));
+  } catch {
+    return false;
+  }
+}
+
 export const mailLink = readMailLink();
+// Off until the emails are sent on a schedule. The screens then say that no notice arrives.
+export const turnEmailEnabled = process.env.NEXT_PUBLIC_TURN_EMAIL_ENABLED === "true";
+
 export const supabase = url && key ? createClient(url, key) : null;
