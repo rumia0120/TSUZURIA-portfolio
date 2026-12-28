@@ -6,9 +6,18 @@ import { ConfirmDialog } from "./confirm-dialog";
 import type { Member } from "./diary-members";
 import { readMembers, writerAfter } from "./diary-members";
 import { clearDraftCopy, openDraft, readDraftCopy, writeDraftCopy } from "./draft-copy";
+import { ScreenHeading } from "./screen-heading";
 import { GuardedLink, useUnsavedTextGuard } from "./unsaved-text";
 
 export type Draft = { id: string; body: string };
+
+// RLS limits draft reads to the signed-in author.
+export async function readDraft(client: SupabaseClient, groupId: string, retry = true): Promise<Draft | null> {
+  const { data, error } = await client.from("diary_entries").select("id, body")
+    .eq("group_id", groupId).is("shared_at", null).maybeSingle().retry(retry);
+  if (error) throw error;
+  return data;
+}
 
 type DiaryDraftProps = {
   client: SupabaseClient;
@@ -40,6 +49,10 @@ export function DiaryDraft({ client, userId, group, draft, onShared }: DiaryDraf
   const [errorMessage, setErrorMessage] = useState("");
   const requestPending = useRef(false);
   const editorActive = useRef(false);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const choiceTitle = useRef<HTMLHeadingElement>(null);
+  const stateLine = useRef<HTMLParagraphElement>(null);
+  const asked = useRef(false);
   const busy = status !== "idle";
   const savedBody = savedDraft?.body ?? "";
   const length = Array.from(body).length;
@@ -47,12 +60,25 @@ export function DiaryDraft({ client, userId, group, draft, onShared }: DiaryDraf
   const hasUnsavedChanges = body !== savedBody;
   const canPublish = Boolean(savedDraft && savedDraft.body === body && body.trim());
 
-  useUnsavedTextGuard(!conflict && hasUnsavedChanges && body.trim() ? (copyKept ? "kept" : "at-risk") : null);
+  // While the choice is open, the copy on this device already keeps the text.
+  const atStake = hasUnsavedChanges && Boolean(body.trim()) && !(conflict && copyKept);
+  useUnsavedTextGuard(atStake ? (copyKept ? "kept" : "at-risk") : null);
 
   useEffect(() => {
     editorActive.current = true;
     return () => { editorActive.current = false; };
   }, []);
+
+  // Answering can take away the button that had the focus. The focus then goes to what comes next.
+  useEffect(() => {
+    if (conflict) choiceTitle.current?.focus();
+    else if (asked.current && !question && !busy && document.activeElement === document.body) {
+      editor.current?.focus();
+      // On a small phone, what happened to the draft would be told just below the screen.
+      stateLine.current?.scrollIntoView({ block: "nearest" });
+    }
+    asked.current = Boolean(conflict || question);
+  }, [conflict, question, busy]);
 
   function changeBody(next: string, base: string) {
     setBody(next);
@@ -65,6 +91,7 @@ export function DiaryDraft({ client, userId, group, draft, onShared }: DiaryDraf
     setBody(savedBody);
     setRestoredAt(undefined);
     setConflict(undefined);
+    setNotice("書きかけを破棄しました。");
   }
 
   async function saveDraft(event: FormEvent<HTMLFormElement>) {
@@ -78,6 +105,13 @@ export function DiaryDraft({ client, userId, group, draft, onShared }: DiaryDraf
     const kept = copyKept ? "書いた文章はこの端末に残っています。" : "";
     const saveFailure = `下書きを保存できませんでした。${kept}もう一度お試しください。`;
     try {
+      // Another device may have saved since this screen was opened. That text is not replaced without asking.
+      const current = await readDraft(client, group.id, false);
+      if (current && current.body !== savedBody && current.body !== body) {
+        setSavedDraft(current);
+        setConflict({ body, baseBody: savedBody, savedAt: Date.now() });
+        return;
+      }
       const { data, error } = await client.rpc("save_diary_draft", {
         target_group: group.id,
         draft_body: body,
@@ -173,10 +207,10 @@ export function DiaryDraft({ client, userId, group, draft, onShared }: DiaryDraf
       <GuardedLink className="back-link" href={groupLink}>← 日記一覧</GuardedLink>
       <article className="paper">
         <p className="paper-label">{group.name}</p>
-        <h1>日記を書く</h1>
+        <ScreenHeading name="日記を書く" />
         {conflict ? (
           <section className="draft-choice" aria-labelledby="draft-choice-title">
-            <h2 id="draft-choice-title">どちらの文章で続けますか？</h2>
+            <h2 id="draft-choice-title" ref={choiceTitle} tabIndex={-1}>どちらの文章で続けますか？</h2>
             <p>この端末に残っている書きかけと、あとから保存された下書きが違います。選ばなかった方は消えます。</p>
             <h3>この端末の書きかけ（{copyTime.format(conflict.savedAt)}）</h3>
             <p className="draft-preview" tabIndex={0}>{conflict.body}</p>
@@ -200,8 +234,9 @@ export function DiaryDraft({ client, userId, group, draft, onShared }: DiaryDraf
             <label className="write-label" htmlFor="diary-body">本文</label>
             <textarea
               id="diary-body"
+              ref={editor}
               className="paper-body write-body"
-              rows={6}
+              rows={8}
               aria-describedby="write-note"
               value={body}
               readOnly={busy}
@@ -216,25 +251,26 @@ export function DiaryDraft({ client, userId, group, draft, onShared }: DiaryDraf
             )}
             {tooLong && <p className="draft-error" role="alert">{limitMessage}</p>}
             <p id="write-note" className="muted">下書きは、ほかのメンバーには見えません。</p>
-            <p className="draft-state" role="status">{draftState}</p>
+            <p className="draft-state" role="status" ref={stateLine}>{draftState}</p>
+            {errorMessage && <p className="draft-error" role="alert">{errorMessage}</p>}
+            <p id="publish-note" className="muted publish-note">
+              {canPublish ? "次の画面で、読む人と次の番を確かめてから共有します。" : "本文を保存すると、グループに共有して渡せます。"}
+            </p>
             <div className="draft-actions">
-              <button className="write-link draft-save" type="submit" disabled={busy || !body.trim() || !hasUnsavedChanges || tooLong}>
+              <button className={`write-link${canPublish ? " draft-save" : ""}`} type="submit" disabled={!body.trim() || !hasUnsavedChanges || tooLong} aria-disabled={busy || undefined}>
                 下書きを保存
               </button>
               <button
                 className="write-link"
                 type="button"
                 aria-describedby="publish-note"
-                disabled={busy || !canPublish}
-                onClick={() => setQuestion("share")}
+                disabled={!canPublish}
+                aria-disabled={busy || undefined}
+                onClick={() => { if (!busy) setQuestion("share"); }}
               >
                 {status === "publishing" ? "共有しています…" : "グループに共有して渡す"}
               </button>
             </div>
-            <p id="publish-note" className="muted publish-note">
-              {canPublish ? "次の画面で、読む人と次の番を確かめてから共有します。" : "本文を保存すると、グループに共有して渡せます。"}
-            </p>
-            {errorMessage && <p className="draft-error" role="alert">{errorMessage}</p>}
             {savedDraft && (
               <button className="back-link danger-link" type="button" disabled={busy} onClick={() => setQuestion("delete")}>下書きを消す</button>
             )}
@@ -246,6 +282,7 @@ export function DiaryDraft({ client, userId, group, draft, onShared }: DiaryDraf
       )}
       {question === "discard" && (
         <ConfirmDialog
+          danger
           title="書きかけを破棄しますか？"
           confirmLabel="破棄する"
           onConfirm={returnToSavedDraft}
@@ -256,6 +293,7 @@ export function DiaryDraft({ client, userId, group, draft, onShared }: DiaryDraf
       )}
       {question === "delete" && (
         <ConfirmDialog
+          danger
           title="下書きを消しますか？"
           confirmLabel="消す"
           pendingLabel="消しています…"
@@ -304,20 +342,22 @@ function ShareQuestion({ client, group, onConfirm, onClose }: ShareQuestionProps
       onConfirm={onConfirm}
       onClose={onClose}
     >
-      {failed ? (
-        <p role="alert">メンバーを確認できませんでした。閉じてから、もう一度お試しください。</p>
-      ) : !members ? (
-        <p role="status">メンバーを確認中…</p>
-      ) : !ready ? (
-        <p role="alert">今は日記を渡せません。日記一覧で今の番とメンバーを確認してください。</p>
-      ) : (
-        <>
-          <p role="status">
-            {readers.join(readers.length === 2 ? "と" : "、")}が読めるようになり、次は{next?.display_name}さんの番になります。
-          </p>
-          <p>共有したあとは編集できません。あとから消すことはできますが、先に読まれることがあります。</p>
-        </>
-      )}
+      <div className="confirm-text" role="status">
+        {failed ? (
+          <p>メンバーを確認できませんでした。閉じてから、もう一度お試しください。</p>
+        ) : !members ? (
+          <p>メンバーを確認中…</p>
+        ) : !ready ? (
+          <p>今は日記を渡せません。日記一覧で今の番とメンバーを確認してください。</p>
+        ) : (
+          <>
+            <p>
+              {readers.join(readers.length === 2 ? "と" : "、")}が読めるようになり、次は{next?.display_name}さんの番になります。
+            </p>
+            <p>共有したあとは書き直せません。あとから消せますが、先に読まれることがあり、番も戻りません。</p>
+          </>
+        )}
+      </div>
     </ConfirmDialog>
   );
 }
