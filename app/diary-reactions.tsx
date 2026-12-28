@@ -1,9 +1,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { useEffect, useRef, useState } from "react";
 
+// U+FE0E asks for the plain sign. Without it, some phones draw a coloured emoji.
 const options = [
-  { kind: "heart", label: "いいね", stamp: "♥" },
-  { kind: "smile", label: "にっこり", stamp: "☺" },
+  { kind: "heart", label: "いいね", stamp: "♥\uFE0E" },
+  { kind: "smile", label: "にっこり", stamp: "☺\uFE0E" },
   { kind: "support", label: "応援", stamp: "✦" },
 ] as const;
 
@@ -102,7 +103,7 @@ export function DiaryReactions({ client, entryId, userId }: DiaryReactionsProps)
       {reactions?.selected && <p className="muted reaction-note">同じボタンで取り消せます。</p>}
       {reactions && reactions.received.length > 0 && (
         <div className="reaction-receipts">
-          <span>ほかのメンバーの反応</span>
+          <span>ほかのメンバーのリアクション</span>
           <ul aria-label="届いたリアクション">
             {reactions.received.map(({ kind, label, stamp }) => (
               <li key={kind} className="reaction-stamp">
