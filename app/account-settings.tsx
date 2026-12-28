@@ -2,9 +2,8 @@ import type { SupabaseClient, User } from "@supabase/supabase-js";
 import type { FormEvent } from "react";
 import { useRef, useState } from "react";
 import { ConfirmDialog } from "./confirm-dialog";
+import { turnEmailEnabled } from "./diary-client";
 import { TurnEmailPreference } from "./turn-email-preference";
-
-const turnEmailEnabled = process.env.NEXT_PUBLIC_TURN_EMAIL_ENABLED === "true";
 
 type AccountSettingsProps = {
   client: SupabaseClient;
@@ -97,7 +96,7 @@ function DisplayNameForm({ client, displayName }: { client: SupabaseClient; disp
             setError("");
           }}
         />
-        <button className="write-link draft-save" type="submit" disabled={status === "saving" || !name.trim() || name === savedName}>
+        <button className="write-link draft-save" type="submit" disabled={!name.trim() || name === savedName} aria-disabled={status === "saving" || undefined}>
           {status === "saving" ? "変更中…" : "変更する"}
         </button>
       </div>
@@ -130,6 +129,7 @@ function DeleteAccount({ client, onDeleted }: Pick<AccountSettingsProps, "client
       }}>退会する</button>
       {asking && (
         <ConfirmDialog
+          danger
           title="退会しますか？"
           confirmLabel="退会する"
           pendingLabel="退会しています…"

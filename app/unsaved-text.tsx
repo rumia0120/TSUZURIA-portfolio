@@ -33,15 +33,16 @@ export function UnsavedTextProvider({ children }: { children: ReactNode }) {
       {children}
       {destination !== undefined && (
         <ConfirmDialog
+          danger={unsaved === "at-risk"}
           title="保存していない文章があります"
           cancelLabel="書き続ける"
-          confirmLabel="保存せずに離れる"
+          confirmLabel={unsaved === "at-risk" ? "保存せずに離れる" : "このまま離れる"}
           onConfirm={() => router.push(destination)}
           onClose={() => setDestination(undefined)}
         >
           {unsaved === "at-risk"
             ? <p>この端末には控えを残せませんでした。このまま離れると、保存していない文章は消えます。</p>
-            : <p>書いた文章はこの端末に残り、次に開いたときに戻せます。ほかの端末で続きを書くときは、先に下書きを保存してください。</p>}
+            : <p>書いた文章はこの端末に残り、次に開いたときに戻せます。日がたつと消えることがあるので、あとで続きを書くときや、ほかの端末で書くときは、先に下書きを保存してください。</p>}
         </ConfirmDialog>
       )}
     </UnsavedTextContext>

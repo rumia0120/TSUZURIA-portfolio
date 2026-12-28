@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import type { RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { AccountSettings } from "./account-settings";
 import { ConfirmDialog } from "./confirm-dialog";
-import { mailLink, supabase } from "./diary-client";
+import { loginIsStored, mailLink, supabase, turnEmailEnabled } from "./diary-client";
 import type { Draft } from "./diary-draft";
-import { DiaryDraft } from "./diary-draft";
+import { DiaryDraft, readDraft } from "./diary-draft";
 import { clearInviteLink, GroupMembershipForm, InviteLink, LeaveGroup, readInviteToken, subscribeToInviteLink } from "./diary-groups";
 import type { Member } from "./diary-members";
 import { MemberList, MemberManagement, readMembers } from "./diary-members";
@@ -16,10 +17,12 @@ import { DiaryReactions } from "./diary-reactions";
 import { Avatar, PencilIcon, PeopleIcon } from "./diary-ui";
 import { clearDraftCopies, clearDraftCopy, hasDraftCopies } from "./draft-copy";
 import { Login, NewPassword } from "./login";
+import { ScreenHeading } from "./screen-heading";
 import { SiteFooter } from "./site-footer";
 import { GuardedLink, UnsavedTextProvider, useUnsavedText } from "./unsaved-text";
 
 type Selection = { groupId?: string; entryId?: string; writing?: boolean };
+const screenKey = ({ groupId, entryId, writing }: Selection) => JSON.stringify([groupId, entryId, Boolean(writing)]);
 type Turn = { writer_name: string | null; is_my_turn: boolean };
 type Group = { id: string; name: string };
 type Entry = { id: string; body: string; shared_at: string; author_name: string; is_mine: boolean };
@@ -28,13 +31,26 @@ type View =
   | { kind: "entries"; group: Group; entries: Entry[]; members: Member[]; me: Member }
   | { kind: "write"; group: Group; draft: Draft | null }
   | { kind: "entry"; group: Group; entry: Entry }
-  | { kind: "missing" };
+  | { kind: "missing"; what: keyof typeof missingReason };
+
+// The reasons stay the same whether or not the diary exists, so that they tell nothing to an outsider.
+const missingReason = {
+  group: "参加していないか、退出したグループの日記は読めません。",
+  entry: "消された日記や、参加する前に共有された日記は読めません。",
+  turn: "今はあなたの番ではありません。番が来ると書けます。",
+};
 
 const date = new Intl.DateTimeFormat("ja-JP", {
   dateStyle: "long",
   timeZone: "Asia/Tokyo",
 });
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+// Two lines of a diary fit in the list. A screen reader would otherwise read the whole text as the name of the link.
+function excerpt(body: string): string {
+  const letters = Array.from(body);
+  return letters.length > 200 ? `${letters.slice(0, 200).join("")}…` : body;
+}
 
 function turnLabel(turn: Turn): string {
   if (turn.is_my_turn) return "あなたの番です";
@@ -50,11 +66,21 @@ function turnState(turn: Turn): TurnState {
   return turn.writer_name ? "other" : "waiting";
 }
 
+const lookHere = turnEmailEnabled ? "" : "お知らせは届かないので、この画面で確かめてください。";
 const turnNote: Record<TurnState, string> = {
   mine: "書けるときに日記を書いて、次の人へ渡せます。",
-  other: "日記が共有されると、下の一覧に届きます。",
-  waiting: "3人そろうと日記を回せます。",
+  other: `日記が共有されると、下の一覧に増えます。${lookHere}`,
+  waiting: `3人そろうと始まります。${lookHere}`,
 };
+
+// Who came while the reader was away, for example in the chat app where the invite link was sent.
+function arrival(before: View | null, now: View): string {
+  if (before?.kind !== "entries" || now.kind !== "entries") return "";
+  const started = ({ members }: { members: Member[] }) => members.some((member) => member.is_writer);
+  if (!started(before) && started(now)) return "3人そろいました。";
+  const newcomers = now.members.filter(({ id }) => !before.members.some((member) => member.id === id));
+  return newcomers.length > 0 ? `${newcomers.map((member) => `${member.display_name}さん`).join("と")}が参加しました。` : "";
+}
 
 async function loadView(client: SupabaseClient, { groupId, entryId, writing }: Selection): Promise<View> {
   if (!groupId) {
@@ -67,21 +93,18 @@ async function loadView(client: SupabaseClient, { groupId, entryId, writing }: S
     if (profile.error) throw profile.error;
     return { kind: "groups", groups: groups.data, displayName: profile.data?.display_name ?? null };
   }
-  if (!uuid.test(groupId) || (entryId && !uuid.test(entryId))) return { kind: "missing" };
+  if (!uuid.test(groupId)) return { kind: "missing", what: "group" };
+  if (entryId && !uuid.test(entryId)) return { kind: "missing", what: "entry" };
 
   const group = await client.from("diary_groups").select("id, name").eq("id", groupId).maybeSingle();
   if (group.error) throw group.error;
-  if (!group.data) return { kind: "missing" };
+  if (!group.data) return { kind: "missing", what: "group" };
 
   if (writing) {
     const turn = await client.rpc("read_diary_turn", { target_group: groupId }).maybeSingle<Turn>();
     if (turn.error) throw turn.error;
-    if (!turn.data?.is_my_turn) return { kind: "missing" };
-    // RLS limits draft reads to the signed-in author.
-    const { data, error } = await client.from("diary_entries").select("id, body")
-      .eq("group_id", groupId).is("shared_at", null).maybeSingle();
-    if (error) throw error;
-    return { kind: "write", group: group.data, draft: data };
+    if (!turn.data?.is_my_turn) return { kind: "missing", what: "turn" };
+    return { kind: "write", group: group.data, draft: await readDraft(client, groupId) };
   }
 
   const shared = client.rpc("read_shared_diary_entries", {
@@ -91,7 +114,7 @@ async function loadView(client: SupabaseClient, { groupId, entryId, writing }: S
   if (entryId) {
     const { data, error } = await shared.maybeSingle<Entry>();
     if (error) throw error;
-    return data ? { kind: "entry", group: group.data, entry: data } : { kind: "missing" };
+    return data ? { kind: "entry", group: group.data, entry: data } : { kind: "missing", what: "entry" };
   }
   const [entries, members] = await Promise.all([
     shared.order("shared_at", { ascending: false }),
@@ -99,7 +122,7 @@ async function loadView(client: SupabaseClient, { groupId, entryId, writing }: S
   ]);
   if (entries.error) throw entries.error;
   const me = members.find((member) => member.is_me);
-  return me ? { kind: "entries", group: group.data, entries: entries.data, members, me } : { kind: "missing" };
+  return me ? { kind: "entries", group: group.data, entries: entries.data, members, me } : { kind: "missing", what: "group" };
 }
 
 type DeleteEntryProps = { client: SupabaseClient; entryId: string; onDeleted: () => void };
@@ -123,13 +146,14 @@ function DeleteEntry({ client, entryId, onDeleted }: DeleteEntryProps) {
       <button className="back-link danger-link" type="button" onClick={() => setAsking(true)}>この日記を消す</button>
       {asking && (
         <ConfirmDialog
+          danger
           title="この日記を消しますか？"
           confirmLabel="消す"
           pendingLabel="消しています…"
           onConfirm={deleteEntry}
           onClose={() => setAsking(false)}
         >
-          <p>グループの全員から見えなくなり、届いたリアクションも消えます。元に戻せません。</p>
+          <p>グループの全員から見えなくなり、届いたリアクションも消えます。元に戻せません。消しても、書く番は変わりません。</p>
           <p>すでに読まれた内容や、画面を写したものまでは消せません。</p>
         </ConfirmDialog>
       )}
@@ -137,36 +161,75 @@ function DeleteEntry({ client, entryId, onDeleted }: DeleteEntryProps) {
   );
 }
 
-type DiaryContentProps = Selection & { client: SupabaseClient; user: User; onAccountDeleted: () => Promise<void> };
+// Asks again who has joined. Nothing else on the screen changes when nobody has, so it also says how many there are.
+function JoinCheck({ count, onCheck }: { count: number; onCheck: () => Promise<void> }) {
+  const [status, setStatus] = useState<"idle" | "checking" | "checked" | "failed">("idle");
+  const answer = {
+    idle: "",
+    checking: "確かめています…",
+    checked: `今は${count}人です。`,
+    failed: "確かめられませんでした。もう一度お試しください。",
+  };
 
-function DiarySession(props: DiaryContentProps) {
-  // Outlives the screens of one group, so that the list can tell what was just done on another screen.
-  const [notice, setNotice] = useState("");
+  async function check() {
+    if (status === "checking") return;
+    setStatus("checking");
+    try {
+      await onCheck();
+      setStatus("checked");
+    } catch {
+      setStatus("failed");
+    }
+  }
+
   return (
-    <DiaryContent
-      key={JSON.stringify([props.entryId, props.writing])}
-      {...props}
-      notice={notice}
-      onNotice={setNotice}
-    />
+    <div className="turn-check">
+      <button className="write-link draft-save" type="button" aria-disabled={status === "checking" || undefined} onClick={check}>参加状況を更新</button>
+      <p className="muted" role="status">{answer[status]}</p>
+    </div>
   );
 }
 
+// Takes the focus, so that the result is seen and read out from anywhere on the page.
+function DoneNotice({ children }: { children: string }) {
+  const notice = useRef<HTMLParagraphElement>(null);
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+    notice.current?.focus({ preventScroll: true });
+  }, []);
+
+  return <p className="share-status" ref={notice} tabIndex={-1}>{children}</p>;
+}
+
+// The result of something just done. It belongs to the list of one group, or to マイグループ when there is no group.
+type Done = { text: string; groupId?: string };
+
+// The cards opened on the way here, each with its distance from the top of the window: first in マイグループ, then in the list of a group.
+type Trail = ({ card: string; top: number } | undefined)[];
+
+type DiaryContentProps = Selection & {
+  client: SupabaseClient;
+  user: User;
+  done: Done | null;
+  onDone: (done: Done | null) => void;
+  trailRef: RefObject<Trail>;
+  onAccountDeleted: () => Promise<void>;
+};
+
 function DiaryContent({
-  client, user, groupId, entryId, writing, onAccountDeleted, notice, onNotice,
-}: DiaryContentProps & { notice: string; onNotice: (notice: string) => void }) {
+  client, user, groupId, entryId, writing, done, onDone, trailRef, onAccountDeleted,
+}: DiaryContentProps) {
   const router = useRouter();
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [leftGroup, setLeftGroup] = useState(false);
-  const [removals, setRemovals] = useState(0);
   const [view, setView] = useState<View | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const onList = !entryId && !writing;
-
-  useEffect(() => {
-    if (!onList) onNotice("");
-  }, [onList, onNotice]);
+  const listShown = view?.kind === "groups" || view?.kind === "entries";
+  const depth = groupId ? 1 : 0;
+  const doneNotice = onList && done && done.groupId === groupId && <DoneNotice key={done.text}>{done.text}</DoneNotice>;
 
   useEffect(() => {
     if (leftGroup) return;
@@ -178,11 +241,76 @@ function DiaryContent({
     return () => { active = false; };
   }, [client, groupId, entryId, writing, attempt, leftGroup]);
 
-  if (leftGroup) return <p role="status">グループを退出しました。</p>;
-  if (failed) return <><p role="alert">日記を読み込めませんでした。</p>
-    <button className="back-link" onClick={() => { setFailed(false); setAttempt((n) => n + 1); }}>再試行</button></>;
-  if (!view) return <p role="status">読み込み中…</p>;
-  if (view.kind === "missing") return <><h1>日記を開けません</h1><Link className="back-link" href="/">マイグループへ</Link></>;
+  useEffect(() => {
+    if (!onList) return;
+    let active = true;
+    // The turn may have moved while this tab was in the background. When this fails, the screen stays as it is.
+    function lookAgain() {
+      if (document.visibilityState !== "visible") {
+        // By the time the reader comes back, the turn may have gone round, and an old result would only confuse.
+        onDone(null);
+        return;
+      }
+      loadView(client, { groupId }).then((next) => {
+        if (!active) return;
+        const text = arrival(view, next);
+        setView(next);
+        setFailed(false);
+        if (text) onDone({ text, groupId });
+      }, () => {});
+    }
+    document.addEventListener("visibilitychange", lookAgain);
+    return () => {
+      active = false;
+      document.removeEventListener("visibilitychange", lookAgain);
+    };
+  }, [client, groupId, onList, attempt, view, onDone]);
+
+  // Back on a list, the reader goes on from the card that was open. The browser loses the place, because the list has to load first.
+  useLayoutEffect(() => {
+    if (!listShown) return;
+    const opened = trailRef.current[depth];
+    trailRef.current = trailRef.current.slice(0, depth);
+    const card = opened && document.getElementById(opened.card);
+    if (!card) return;
+    window.scrollBy(0, card.getBoundingClientRect().top - opened.top);
+    // This also brings the card into view when the window became lower meanwhile, as when a phone is turned.
+    card.focus();
+  }, [listShown, depth, trailRef]);
+
+  function remember(card: string) {
+    trailRef.current[depth] = { card, top: document.getElementById(card)!.getBoundingClientRect().top };
+  }
+
+  async function checkMembers() {
+    const next = await loadView(client, { groupId });
+    const text = arrival(view, next);
+    setView(next);
+    if (text) onDone({ text, groupId });
+  }
+
+  if (leftGroup) return null;
+  if (failed) {
+    return (
+      <div className="screen-message">
+        <ScreenHeading name="読み込めませんでした" />
+        <p role="alert">日記を読み込めませんでした。通信の状態を確かめて、もう一度お試しください。</p>
+        <button className="write-link" type="button" onClick={() => { setFailed(false); setAttempt((n) => n + 1); }}>再試行</button>
+      </div>
+    );
+  }
+  if (!view) return <p className="screen-loading" role="status">読み込み中…</p>;
+  if (view.kind === "missing") {
+    return (
+      <div className="screen-message">
+        <ScreenHeading name="日記を開けません" />
+        <p>{missingReason[view.what]}</p>
+        {view.what === "group"
+          ? <Link className="write-link" href="/">マイグループへ</Link>
+          : <Link className="write-link" href={`/?group=${groupId}`}>日記一覧へ</Link>}
+      </div>
+    );
+  }
   if (view.kind === "groups" && creatingGroup) {
     return <GroupMembershipForm client={client} user={user} onCancel={() => setCreatingGroup(false)} />;
   }
@@ -192,11 +320,12 @@ function DiaryContent({
     return (
       <>
         <div className="group-header">
-          <h1>マイグループ</h1>
+          <ScreenHeading name="マイグループ" />
           {view.groups.length > 0 && (
             <button className="write-link draft-save" type="button" onClick={() => setCreatingGroup(true)}>グループを作る</button>
           )}
         </div>
+        {doneNotice}
         {myTurnGroups.length > 0 && (
           <section className="turn-card is-mine" aria-labelledby="my-turn-title">
             <span className="turn-icon" aria-hidden="true"><PencilIcon /></span>
@@ -208,7 +337,7 @@ function DiaryContent({
                   <li key={group.id}>
                     <span className="turn-group-name">{group.name}</span>
                     {/* Open the notebook first so the previous entry can be read before writing. */}
-                    <Link className="write-link" href={`/?group=${group.id}`} aria-label={`「${group.name}」を開く`}>開く</Link>
+                    <Link id={`turn-${group.id}`} className="write-link" href={`/?group=${group.id}`} onNavigate={() => remember(`turn-${group.id}`)} aria-label={`「${group.name}」を開く`}>開く</Link>
                   </li>
                 ))}
               </ul>
@@ -219,24 +348,29 @@ function DiaryContent({
         {view.groups.length === 0 ? (
           <div className="empty-card">
             <span className="notebook-icon" aria-hidden="true" />
-            <p className="empty-title">{justRegistered ? "登録が終わりました" : "参加中のグループはありません"}</p>
-            <p>友だちから招待リンクが届いている方は、<strong>そのリンクをもう一度開いてください。</strong>グループに参加できます。</p>
-            <p className="muted">自分でグループを作って、友だちを招待することもできます。</p>
-            <button className="write-link" type="button" onClick={() => setCreatingGroup(true)}>グループを作る</button>
+            <p className="empty-title">{justRegistered ? "登録とログインができました" : "参加中のグループはありません"}</p>
+            {justRegistered
+              ? <p><strong>友だちから届いた招待リンクを、もう一度開いてください。</strong>グループに参加できます。</p>
+              : <p>友だちから招待リンクが届いている方は、<strong>そのリンクを開いてください。</strong>グループに参加できます。</p>}
+            {justRegistered && <p className="muted">ログインの画面が出たら、登録したメールアドレスとパスワードを入れてください。</p>}
+            <p className="muted">招待リンクがない方は、グループを作って友だちを招待できます。</p>
+            <button className={`write-link${justRegistered ? " draft-save" : ""}`} type="button" onClick={() => setCreatingGroup(true)}>グループを作る</button>
           </div>
         ) : (
-          <div className="group-list">
+          <ul className="group-list">
             {view.groups.map((group) => (
-              <Link className="group-card" key={group.id} href={`/?group=${group.id}`}>
-                <span className="notebook-icon" aria-hidden="true" />
-                <span className="row-copy">
-                  <strong>{group.name}</strong>
-                  <span className={`status-pill is-${turnState(group)}`}>{turnLabel(group)}</span>
-                </span>
-                <span className="chevron" aria-hidden="true">›</span>
-              </Link>
+              <li key={group.id}>
+                <Link id={`group-${group.id}`} className="group-card" href={`/?group=${group.id}`} onNavigate={() => remember(`group-${group.id}`)}>
+                  <span className="notebook-icon" aria-hidden="true" />
+                  <span className="row-copy">
+                    <strong>{group.name}</strong>
+                    <span className={`status-pill is-${turnState(group)}`}>{turnLabel(group)}</span>
+                  </span>
+                  <span className="chevron" aria-hidden="true">›</span>
+                </Link>
+              </li>
             ))}
-          </div>
+          </ul>
         )}
         <AccountSettings client={client} user={user} displayName={view.displayName} onDeleted={onAccountDeleted} />
       </>
@@ -245,7 +379,7 @@ function DiaryContent({
 
   const groupLink = `/?group=${view.group.id}`;
   if (view.kind === "write") {
-    return <DiaryDraft client={client} userId={user.id} group={view.group} draft={view.draft} onShared={() => onNotice("日記を共有しました。")} />;
+    return <DiaryDraft client={client} userId={user.id} group={view.group} draft={view.draft} onShared={() => onDone({ text: "日記を共有しました。", groupId })} />;
   }
   if (view.kind === "entries") {
     const { group, members, me } = view;
@@ -254,13 +388,13 @@ function DiaryContent({
     const turn = { writer_name: writer?.display_name ?? null, is_my_turn: me.is_writer };
     const state = turnState(turn);
     const waiting = state === "waiting";
-    // A new key drops the link on screen after a removal, because the removal cancels it.
-    const invite = <InviteLink key={removals} client={client} groupId={group.id} headingLevel={waiting ? 2 : 3} />;
+    // New members give a new key, which drops the link on screen: a removal cancels it, and someone who joined may have used it.
+    const invite = <InviteLink key={members.map((member) => member.id).join()} client={client} groupId={group.id} waiting={waiting} />;
     return (
       <>
         <Link className="back-link" href="/">← マイグループ</Link>
-        <h1>{group.name}</h1>
-        {notice && <p className="share-status" role="status">{notice}</p>}
+        <ScreenHeading name="日記一覧">{group.name}</ScreenHeading>
+        {doneNotice}
         <section className={`turn-card is-${state}`} aria-label="日記の順番">
           <span className="turn-icon" aria-hidden="true">{waiting ? <PeopleIcon /> : <PencilIcon />}</span>
           <div className="turn-copy">
@@ -268,11 +402,7 @@ function DiaryContent({
             <p className="turn-text">{turnNote[state]}</p>
           </div>
           {state === "mine" && <Link className="write-link" href={`${groupLink}&write=1`}>日記を書く</Link>}
-          {waiting && (
-            <button className="write-link draft-save" type="button" onClick={() => setAttempt((n) => n + 1)}>
-              参加状況を更新
-            </button>
-          )}
+          {waiting && <JoinCheck count={members.length} onCheck={checkMembers} />}
         </section>
         {waiting && me.is_manager && invite}
         <MemberList members={members} />
@@ -287,14 +417,14 @@ function DiaryContent({
           <ul className="entry-list">
             {view.entries.map((entry) => (
               <li key={entry.id}>
-                <Link className="entry-card" href={`${groupLink}&entry=${entry.id}`}>
+                <Link id={`entry-${entry.id}`} className="entry-card" href={`${groupLink}&entry=${entry.id}`} onNavigate={() => remember(`entry-${entry.id}`)}>
                   <Avatar name={entry.author_name} />
                   <span className="entry-copy">
                     <span className="entry-head">
                       <strong>{entry.author_name}</strong>
                       <time dateTime={entry.shared_at}>{date.format(new Date(entry.shared_at))}</time>
                     </span>
-                    <span className="entry-excerpt">{entry.body}</span>
+                    <span className="entry-excerpt">{excerpt(entry.body)}</span>
                   </span>
                   <span className="chevron" aria-hidden="true">›</span>
                 </Link>
@@ -312,8 +442,7 @@ function DiaryContent({
                 group={group}
                 members={members}
                 onRemoved={(member) => {
-                  onNotice(`${member.display_name}さんを外しました。`);
-                  setRemovals((n) => n + 1);
+                  onDone({ text: `${member.display_name}さんを外しました。`, groupId });
                   setAttempt((n) => n + 1);
                 }}
               />
@@ -329,7 +458,7 @@ function DiaryContent({
             onLeft={() => {
               clearDraftCopy(user.id, group.id);
               setLeftGroup(true);
-              setView(null);
+              onDone({ text: `「${group.name}」から退出しました。` });
               router.replace("/");
             }}
           />
@@ -343,14 +472,14 @@ function DiaryContent({
       <Link className="back-link" href={groupLink}>← 日記一覧</Link>
       <article className="paper">
         <p className="paper-label">{view.group.name}</p>
-        <h1><time dateTime={view.entry.shared_at}>{date.format(new Date(view.entry.shared_at))}</time>の日記</h1>
+        <ScreenHeading name="日記"><time dateTime={view.entry.shared_at}>{date.format(new Date(view.entry.shared_at))}</time>の日記</ScreenHeading>
         <p className="entry-meta">{view.entry.author_name}</p>
         <div className="paper-body reader-body">{view.entry.body}</div>
         <DiaryReactions client={client} entryId={view.entry.id} userId={user.id} />
       </article>
       {view.entry.is_mine && (
         <DeleteEntry client={client} entryId={view.entry.id} onDeleted={() => {
-          onNotice("日記を消しました。");
+          onDone({ text: "日記を消しました。", groupId });
           router.replace(groupLink);
         }} />
       )}
@@ -358,7 +487,7 @@ function DiaryContent({
   );
 }
 
-function LogoutButton({ client, userId }: { client: SupabaseClient; userId: string }) {
+function LogoutButton({ userId, onSignOut }: { userId: string; onSignOut: () => Promise<boolean> }) {
   const unsaved = useUnsavedText();
   const [asking, setAsking] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
@@ -369,25 +498,21 @@ function LogoutButton({ client, userId }: { client: SupabaseClient; userId: stri
     setFailed(false);
     // The next person to use this browser must not find the text.
     clearDraftCopies(userId);
-    try {
-      const { error } = await client.auth.signOut({ scope: "local" });
-      if (error) setFailed(true);
-    } catch {
-      setFailed(true);
-    } finally {
-      setSigningOut(false);
-    }
+    setFailed(!await onSignOut());
+    setSigningOut(false);
   }
 
   return (
     <>
-      <button className="switch-account" type="button" disabled={signingOut} onClick={() => {
+      <button className="switch-account" type="button" aria-disabled={signingOut || undefined} onClick={() => {
+        if (signingOut) return;
         if (unsaved || hasDraftCopies(userId)) setAsking(true);
         else void signOut();
       }}>ログアウト</button>
       {failed && <p className="draft-error" role="alert">ログアウトできませんでした。もう一度お試しください。</p>}
       {asking && (
         <ConfirmDialog
+          danger
           title="保存していない文章があります"
           confirmLabel="消してログアウト"
           onConfirm={signOut}
@@ -407,32 +532,69 @@ export default function DiaryReader({ groupId, entryId, writing }: Selection) {
   const [user, setUser] = useState<User | null | undefined>();
   const [choosingPassword, setChoosingPassword] = useState(mailLink === "recovery");
   const [notice, setNotice] = useState("");
+  const [done, setDone] = useState<Done | null>(null);
+  const signingOut = useRef(false);
+  const trailRef = useRef<Trail>([]);
+  const screen = screenKey({ groupId, entryId, writing });
+  const [shownScreen, setShownScreen] = useState(screen);
   const client = supabase;
+
+  if (screen !== shownScreen) {
+    setShownScreen(screen);
+    // Leaving the screen that showed the result ends it.
+    if (done && shownScreen === screenKey({ groupId: done.groupId })) setDone(null);
+  }
 
   useEffect(() => {
     if (!client) return;
+    let userId: string | undefined;
     const { data } = client.auth.onAuthStateChange((event, session) => {
       setUser(session?.user ?? null);
       if (!session) setChoosingPassword(false);
-      if (event === "SIGNED_IN" || event === "SIGNED_OUT") setNotice("");
+      if (session && !userId) setNotice("");
+      if (event === "SIGNED_OUT") {
+        const kept = userId && hasDraftCopies(userId) ? "書きかけの文章は、この端末に残っています。" : "";
+        setNotice(signingOut.current ? "" : `ログインが切れました。もう一度ログインしてください。${kept}`);
+      }
+      userId = session?.user.id;
+      if (event === "INITIAL_SESSION" && !session && loginIsStored()) {
+        setNotice("通信できず、ログインしているか確かめられませんでした。電波のよい場所で、画面を開き直してください。");
+      }
       if (event === "INITIAL_SESSION" && mailLink === "failed") {
         window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
         setNotice(session
-          ? `${usedLink}パスワードを変えたいときは、ログアウトして「パスワードを忘れた方」から新しいメールを受け取ってください。`
-          : `${usedLink}まずログインをお試しください。できないときは、下のボタンから新しいメールを受け取れます。`);
+          ? `ログインできているので、このまま使えます。${usedLink}パスワードを変えたいときは、ログアウトして「パスワードを忘れた方」から新しいメールを受け取ってください。`
+          : `${usedLink}まずログインをお試しください。できないときは、登録の途中の方は「確認メールを送り直す」、パスワードを忘れた方は「パスワードを忘れた方」へ進んでください。`);
       }
     });
     return () => data.subscription.unsubscribe();
   }, [client]);
 
   if (!client) return <main className="preview-shell">Supabase の接続設定を確認してください。</main>;
-  if (user === undefined) return <main className="preview-shell"><p role="status">ログイン状態を確認中…</p></main>;
+  if (user === undefined) return (
+    <div className="preview-shell">
+      <header className="app-header"><span className="brand">Tsuzuria</span></header>
+      <main className="app-content"><p className="screen-loading" role="status">ログイン状態を確認中…</p></main>
+    </div>
+  );
   if (!user) return <Login key={inviteToken} client={client} inviteToken={inviteToken} notice={notice} />;
+
+  async function signOut(): Promise<boolean> {
+    signingOut.current = true;
+    try {
+      const { error } = await client!.auth.signOut({ scope: "local" });
+      return !error;
+    } catch {
+      return false;
+    } finally {
+      signingOut.current = false;
+    }
+  }
 
   async function finishDeletion(userId: string) {
     clearDraftCopies(userId);
     // The account is already gone, so there is nothing to undo when this request fails.
-    await client?.auth.signOut({ scope: "local" }).catch(() => {});
+    await signOut();
     setNotice("退会しました。日記とアカウントの情報を消しました。ご利用ありがとうございました。");
   }
 
@@ -441,15 +603,17 @@ export default function DiaryReader({ groupId, entryId, writing }: Selection) {
       <div className="preview-shell">
         <header className="app-header">
           <GuardedLink className="brand" href="/">Tsuzuria</GuardedLink>
-          <LogoutButton client={client} userId={user.id} />
+          <LogoutButton userId={user.id} onSignOut={signOut} />
         </header>
         <main className="app-content">
-          {notice && (
-            <div className="app-notice" role="status">
-              <p>{notice}</p>
-              <button className="back-link" type="button" onClick={() => setNotice("")}>閉じる</button>
-            </div>
-          )}
+          <div role="status">
+            {notice && (
+              <div className="app-notice">
+                <p>{notice}</p>
+                <button className="back-link" type="button" onClick={() => setNotice("")}>閉じる</button>
+              </div>
+            )}
+          </div>
           {choosingPassword ? (
             <NewPassword
               client={client}
@@ -461,15 +625,18 @@ export default function DiaryReader({ groupId, entryId, writing }: Selection) {
               onSkip={() => setChoosingPassword(false)}
             />
           ) : inviteToken !== null ? (
-            <GroupMembershipForm key={JSON.stringify([user.id, inviteToken])} client={client} user={user} inviteToken={inviteToken} onCancel={clearInviteLink} />
+            <GroupMembershipForm key={JSON.stringify([user.id, inviteToken])} client={client} user={user} inviteToken={inviteToken} onCancel={clearInviteLink} onJoined={(joined, name) => setDone({ text: `「${name}」に参加しました。`, groupId: joined })} />
           ) : (
-            <DiarySession
-              key={JSON.stringify([user.id, groupId])}
+            <DiaryContent
+              key={user.id + screen}
               client={client}
               user={user}
               groupId={groupId}
               entryId={entryId}
               writing={writing}
+              done={done}
+              onDone={setDone}
+              trailRef={trailRef}
               onAccountDeleted={() => finishDeletion(user.id)}
             />
           )}
